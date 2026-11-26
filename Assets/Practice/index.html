@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AutoWeaver Practice · A small space to try things</title>
+<link rel="stylesheet" href="practice.css">
+</head>
+<body>
+<header class="topbar"><a class="brand" href="index.html" id="home-link"><span class="brand-mark">a</span> autoweaver <span class="brand-sub">practice</span></a><nav><a href="#playground" id="playground-link">Playground</a><a href="complete.html" id="results-link">Results</a><span class="local-badge"><i></i> LOCAL SANDBOX</span></nav></header>
+<main>
+  <section class="hero"><div><div class="eyebrow">YOUR FIRST AUTOMATION STARTS HERE</div><h1>A small space<br>to try <em>big things.</em></h1><p>Click, type, choose, explore. Record a few actions in the studio, then watch your workflow come to life.</p><div class="hero-tags"><span>01 &nbsp; Record</span><span>02 &nbsp; Make it yours</span><span>03 &nbsp; Replay</span></div></div><div class="orbit-art" aria-hidden="true"><div class="orbit one"></div><div class="orbit two"></div><div class="planet">✦</div><span class="satellite a"></span><span class="satellite b"></span><span class="art-caption">A LITTLE PRACTICE. ENDLESS POSSIBILITIES.</span></div></section>
+  <section class="workspace" id="playground">
+    <article class="card form-card"><div class="card-head"><span class="section-number">01</span><div><h2>Create your explorer profile</h2><p>A complete form to put your workflow through its paces.</p></div><span class="tag">FORM</span></div>
+      <form id="profile-form">
+        <div class="field-row"><label for="name">Full name<input id="name" name="name" data-testid="name-input" placeholder="e.g. Alex Morgan" autocomplete="off" required></label><label for="email">Email address<input id="email" name="email" type="email" data-testid="email-input" placeholder="alex@example.com" autocomplete="off" required></label></div>
+        <div class="field-row"><label for="password">Practice password <span class="optional">optional</span><input id="password" name="password" type="password" placeholder="Try a made-up password" autocomplete="new-password"><span class="field-note">The recorder captures a variable, never this value.</span></label><label for="role">Your destination<select id="role" name="role" data-testid="destination-select"><option value="moon">The Moon</option><option value="mars">Mars</option><option value="saturn">Saturn</option><option value="beyond">Somewhere beyond</option></select></label></div>
+        <label class="checkbox-label" for="newsletter"><input type="checkbox" id="newsletter" name="newsletter"> Send me imaginary mission updates <span class="optional">No emails are sent.</span></label>
+        <div class="form-footer"><p>Everything stays on this device.<br>No account. No real submission.</p><button class="primary" type="submit" id="submit" data-testid="submit-profile">Create profile <span>↗</span></button></div>
+      </form>
+      <div id="success" class="success" role="status" hidden><span class="success-icon">✓</span><div><strong id="success-title">Profile created.</strong><p id="success-message"></p><a href="complete.html" id="view-profile">View your mission summary →</a></div></div>
+    </article>
+    <aside class="side-cards">
+      <article class="card interaction-card"><div class="eyebrow">A LITTLE INTERACTION</div><h3>Something to reveal.</h3><p>Useful for testing clicks, visibility waits, and text assertions.</p><button class="secondary" id="details-toggle" aria-expanded="false" aria-controls="details">Show details <span>＋</span></button><div id="details" hidden><span class="tiny-dot"></span><strong>You found it.</strong><p>This message appeared after a click. Add an assertion for “You found it.” to check your workflow.</p></div></article>
+      <article class="card tip-card"><div class="tip-icon">⌁</div><h3>Try the element picker</h3><p>Choose <strong>Inspect element</strong> in the studio and point at any button. Build a step without recording the entire session.</p><div class="tip-line"></div><span>YOUR WORKFLOW. YOUR PACE.</span></article>
+    </aside>
+  </section>
+  <section class="card scroll-card"><div><div class="eyebrow">KEEP EXPLORING</div><h2>A little further down.</h2><p>Record scrolling to this section. You can also try scrolling inside the mission log.</p><button class="secondary" id="delayed-button">Prepare launch signal <span>◷</span></button><p id="launch-signal" role="status" hidden>Launch signal ready</p></div><div class="mission-log" id="mission-log" tabindex="0" aria-label="Mission log"><div class="log-heading">MISSION LOG <span>6 entries</span></div><p><b>09:00</b> Studio connected</p><p><b>09:02</b> Flight systems online</p><p><b>09:04</b> Destination selected</p><p><b>09:06</b> Crew profile ready</p><p><b>09:08</b> Workflow recorded</p><p id="log-last"><b>09:10</b> Ready for replay ✦</p></div></section>
+  <footer><span>AutoWeaver Practice</span><span>A safe place for your next great workflow.</span><button class="text-button" id="reset-demo">Reset practice page ↻</button></footer>
+</main>
+<script>
+  const form = document.getElementById('profile-form');
+  form.addEventListener('submit', event => {
+    event.preventDefault();
+    const profile = { name: document.getElementById('name').value, email: document.getElementById('email').value, destination: document.getElementById('role').selectedOptions[0].textContent, updates: document.getElementById('newsletter').checked };
+    sessionStorage.setItem('autoweaver-practice-profile', JSON.stringify(profile));
+    document.getElementById('success-title').textContent = 'Profile created.';
+    document.getElementById('success-message').textContent = profile.name + ', your mission to ' + profile.destination + ' is ready.';
+    document.getElementById('success').hidden = false;
+  });
+  document.getElementById('details-toggle').addEventListener('click', () => {
+    const button = document.getElementById('details-toggle');
+    const opened = button.getAttribute('aria-expanded') === 'true';
+    button.setAttribute('aria-expanded', String(!opened));
+    document.getElementById('details').hidden = opened;
+    button.firstChild.textContent = opened ? 'Show details ' : 'Hide details ';
+    button.querySelector('span').textContent = opened ? '＋' : '−';
+  });
+  document.getElementById('delayed-button').addEventListener('click', () => {
+    const button = document.getElementById('delayed-button');
+    document.getElementById('launch-signal').hidden = true;
+    button.disabled = true; button.textContent = 'Preparing…';
+    setTimeout(() => { document.getElementById('launch-signal').hidden = false; button.disabled = false; button.textContent = 'Prepare launch signal ◷'; }, 1500);
+  });
+  document.getElementById('reset-demo').addEventListener('click', () => { sessionStorage.removeItem('autoweaver-practice-profile'); location.href = 'index.html'; });
+</script>
+</body></html>

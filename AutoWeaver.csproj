@@ -1,0 +1,39 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net9.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AssemblyName>AutoWeaver</AssemblyName>
+    <Product>AutoWeaver</Product>
+    <AssemblyTitle>AutoWeaver</AssemblyTitle>
+    <Company>Vasan Rajeswaran Code Labs</Company>
+    <Copyright>Copyright © Vasan Rajeswaran Code Labs</Copyright>
+    <ApplicationIcon>Assets\AutoWeaver.ico</ApplicationIcon>
+    <RootNamespace>AutoWeaver</RootNamespace>
+    <Version>0.20.7</Version>
+    <DefaultItemExcludes>$(DefaultItemExcludes);focus-android-main\**</DefaultItemExcludes>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.2792.45" />
+    <!-- Patchright: drop-in Playwright fork (same Microsoft.Playwright namespace) with a patched Chromium driver. Chromium/Edge only. -->
+    <PackageReference Include="Patchright" Version="1.64.1" />
+    <PackageReference Include="System.Security.Cryptography.ProtectedData" Version="9.0.9" />
+    <Content Include="Assets\**\*" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="scripts\Install-ServerWorker.ps1" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="scripts\Emergency-Disable-AutoWeaverKillSwitch.ps1" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="scripts\Test-ServerDeployment.ps1" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="scripts\Get-AutoWeaverSystemSnapshot.ps1" CopyToOutputDirectory="PreserveNewest" />
+    <Compile Remove="tests\**" />
+    <Compile Remove="artifacts\**" />
+    <Page Remove="artifacts\**" />
+    <EmbeddedResource Remove="artifacts\**" />
+    <Compile Remove="node_modules\**" />
+    <None Remove="node_modules\**" />
+    <EmbeddedResource Remove="node_modules\**" />
+    <Page Remove="tests\**" />
+    <EmbeddedResource Remove="tests\**" />
+    <None Remove="tests\**" />
+  </ItemGroup>
+</Project>

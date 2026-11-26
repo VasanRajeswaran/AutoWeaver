@@ -1,0 +1,9 @@
+<Application x:Class="AutoWeaver.App" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" xmlns:ui="clr-namespace:AutoWeaver">
+  <Application.Resources>
+   <ResourceDictionary>
+    <!-- One design system for every window (docs/DESIGN-SYSTEM.md); icons are Fluent UI System Icons (see FluentIcon). -->
+    <ResourceDictionary.MergedDictionaries><ResourceDictionary Source="Themes/DesignSystem.xaml"/></ResourceDictionary.MergedDictionaries>
+    <ui:StepIconConverter x:Key="StepIcon"/>
+   </ResourceDictionary>
+  </Application.Resources>
+</Application>

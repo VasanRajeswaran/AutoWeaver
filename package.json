@@ -1,0 +1,11 @@
+{
+  "name": "autoweaver-browser-assets",
+  "private": true,
+  "scripts": {
+    "build:accessibility": "node scripts/build-accessibility.mjs"
+  },
+  "devDependencies": {
+    "dom-accessibility-api": "0.7.1",
+    "esbuild": "0.28.2"
+  }
+}

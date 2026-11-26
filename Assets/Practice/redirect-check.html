@@ -1,0 +1,24 @@
+<!doctype html><meta charset="utf-8"><title>Local redirect check</title>
+<main></main><script>
+const query = new URLSearchParams(location.search);
+if (query.has('token')) {
+  document.querySelector('main').innerHTML = '<button id="continue">Continue after PIN</button><div id="result"></div>';
+  if (query.has('transparent')) document.querySelector('#continue').outerHTML = '<input id="continue" type="radio" style="display:block;appearance:none;opacity:0;width:152px;height:56px">';
+  if (query.has('long')) document.querySelector('main').style.marginTop = '2200px';
+  if (query.has('hidden')) document.querySelector('#continue').style.display = 'none';
+  if (query.has('duplicate')) document.querySelector('main').insertAdjacentHTML('beforeend', '<button id="continue">Ambiguous continuation</button>');
+  window.continueCount = 0;
+  document.querySelector('#continue').onclick = () => { document.querySelector('#result').textContent = ++window.continueCount === 1 ? 'Continued once' : 'Repeated'; };
+} else {
+  document.querySelector('main').innerHTML = '<label>PIN <input id="pinInput"></label>';
+  document.querySelector('#pinInput').oninput = event => {
+    if (event.target.value === '1234') {
+      if (query.has('reject')) { event.target.value = ''; return; }
+      const destination = new URL(query.get('next') || 'redirect-check.html', location.href);
+      destination.searchParams.set('token', crypto.randomUUID());
+      for (const flag of ['long', 'hidden', 'duplicate', 'transparent']) if (query.has(flag)) destination.searchParams.set(flag, 'yes');
+      location.href = destination.href;
+    }
+  };
+}
+</script>

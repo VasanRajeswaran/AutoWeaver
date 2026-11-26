@@ -1,0 +1,454 @@
+<Window x:Class="AutoWeaver.MainWindow" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" xmlns:wv="clr-namespace:Microsoft.Web.WebView2.Wpf;assembly=Microsoft.Web.WebView2.Wpf" xmlns:ui="clr-namespace:AutoWeaver" Style="{StaticResource {x:Type Window}}" Title="AutoWeaver" Width="1530" Height="960" MinWidth="960" MinHeight="600" WindowStartupLocation="CenterScreen" Loaded="Window_Loaded" Closing="Window_Closing" PreviewKeyDown="Window_PreviewKeyDown" PreviewKeyUp="Window_PreviewKeyUp">
+  <Window.Resources>
+    <!-- Chevron-only dropdown: its list opens under the whole workflow bar (passed in Tag). -->
+    <Style x:Key="WorkflowPicker" TargetType="ComboBox">
+      <Setter Property="Focusable" Value="False"/><Setter Property="MaxDropDownHeight" Value="420"/>
+      <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ComboBox">
+        <Grid>
+          <ToggleButton Style="{StaticResource ComboToggle}" IsChecked="{Binding IsDropDownOpen, Mode=TwoWay, RelativeSource={RelativeSource TemplatedParent}}"/>
+          <Popup x:Name="PART_Popup" Placement="Bottom" VerticalOffset="3" PlacementTarget="{Binding Tag, RelativeSource={RelativeSource TemplatedParent}}" AllowsTransparency="True" Focusable="False" PopupAnimation="None" IsOpen="{TemplateBinding IsDropDownOpen}">
+            <Border Background="{StaticResource Popup}" BorderBrush="{StaticResource Line}" BorderThickness="1" CornerRadius="{StaticResource PopupRadius}" Padding="4" MinWidth="{Binding Tag.ActualWidth, RelativeSource={RelativeSource TemplatedParent}}" MaxHeight="{TemplateBinding MaxDropDownHeight}">
+              <DockPanel>
+                <TextBlock DockPanel.Dock="Top" Text="Saved workflows" FontSize="10" Foreground="{StaticResource Muted}" Margin="8,4,8,4"/>
+                <ScrollViewer CanContentScroll="True" VerticalScrollBarVisibility="Auto"><ItemsPresenter/></ScrollViewer>
+              </DockPanel>
+            </Border>
+          </Popup>
+        </Grid>
+      </ControlTemplate></Setter.Value></Setter>
+    </Style>
+    <ui:IsSetConverter x:Key="IsSet"/>
+    <!-- Steps hidden by a folded group take no space; replay is unaffected. -->
+    <Style x:Key="StepItem" TargetType="ListBoxItem" BasedOn="{StaticResource CompactItem}"><Style.Triggers><DataTrigger Binding="{Binding GroupHidden}" Value="True"><Setter Property="Visibility" Value="Collapsed"/></DataTrigger></Style.Triggers></Style>
+    <Style x:Key="Sep" TargetType="Border"><Setter Property="Width" Value="1"/><Setter Property="Height" Value="16"/><Setter Property="Margin" Value="6,0"/><Setter Property="Background" Value="{StaticResource Line}"/></Style>
+    <Style x:Key="Status" TargetType="TextBlock"><Setter Property="Foreground" Value="{StaticResource Muted}"/><Setter Property="FontSize" Value="11"/><Setter Property="VerticalAlignment" Value="Center"/><Setter Property="TextTrimming" Value="CharacterEllipsis"/></Style>
+  </Window.Resources>
+  <Grid>
+    <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="22"/></Grid.RowDefinitions>
+
+    <!-- Menu bar -->
+    <Border Background="{StaticResource Chrome}" BorderBrush="{StaticResource Line}" BorderThickness="0,0,0,1">
+      <Menu x:Name="MainMenu" Padding="4,2">
+        <MenuItem Header="_File">
+          <MenuItem ui:MenuIcon.Name="document_add_20_regular" Header="_New Workflow" InputGestureText="Ctrl+N" Click="New_Click"/>
+          <MenuItem ui:MenuIcon.Name="folder_open_20_regular" x:Name="OpenMenuItem" Header="_Open Saved Workflow" InputGestureText="Ctrl+O" Click="OpenLibrary_Click"/>
+          <MenuItem ui:MenuIcon.Name="save_20_regular" Header="_Save Workflow" InputGestureText="Ctrl+S" Click="Save_Click"/>
+          <Separator/>
+          <MenuItem ui:MenuIcon.Name="arrow_import_20_regular" Header="_Import Workflow" Click="Import_Click"/>
+          <MenuItem ui:MenuIcon.Name="arrow_export_ltr_20_regular" Header="_Export Workflow" Click="Export_Click"/>
+          <MenuItem ui:MenuIcon.Name="arrow_export_ltr_20_regular" x:Name="ExportEarlierMenuItem" Header="Export For Earlier _Version" Click="ExportEarlier_Click" ToolTip="Save a copy that AutoWeaver 0.20.1 and earlier can open (format 2 or 3)"/>
+          <Separator/>
+          <MenuItem ui:MenuIcon.Name="folder_open_20_regular" Header="Open Workspace _Folder" Click="Folder_Click"/>
+          <MenuItem ui:MenuIcon.Name="delete_20_regular" x:Name="DeleteWorkflowMenuItem" Header="_Delete Saved Workflow" Click="DeleteWorkflow_Click"/>
+          <Separator/>
+          <MenuItem ui:MenuIcon.Name="door_arrow_right_20_regular" Header="E_xit" InputGestureText="Alt+F4" Click="Exit_Click"/>
+        </MenuItem>
+        <MenuItem Header="_Record">
+          <MenuItem ui:MenuIcon.Name="record_20_regular" x:Name="RecordMenuItem" Header="_Record New Workflow" Click="Record_Click"/>
+          <MenuItem ui:MenuIcon.Name="add_20_regular" x:Name="AppendMenuItem" Header="_Append After Selected Step" Click="Append_Click"/>
+          <MenuItem ui:MenuIcon.Name="target_20_regular" x:Name="InspectMenuItem" Header="_Inspect Element" Click="Inspect_Click"/>
+          <Separator/>
+          <MenuItem ui:MenuIcon.Name="add_20_regular" x:Name="AddStepMenu" Header="Add _Step"/>
+        </MenuItem>
+        <MenuItem x:Name="StepMenu" Header="_Step">
+          <MenuItem ui:MenuIcon.Name="copy_20_regular" Header="_Duplicate" InputGestureText="Ctrl+D" Click="Duplicate_Click"/>
+          <MenuItem ui:MenuIcon.Name="delete_20_regular" x:Name="StepDeleteMenuItem" Header="De_lete" InputGestureText="Del" Click="DeleteStep_Click"/>
+          <MenuItem ui:MenuIcon.Name="arrow_up_20_regular" Header="Move _Up" InputGestureText="Alt+Up" Click="Up_Click"/>
+          <MenuItem ui:MenuIcon.Name="arrow_down_20_regular" Header="Move Do_wn" InputGestureText="Alt+Down" Click="Down_Click"/>
+          <Separator/>
+          <MenuItem ui:MenuIcon.Name="play_20_regular" Header="_Run This Step" Click="RunStep_Click"/>
+          <MenuItem ui:MenuIcon.Name="next_20_regular" Header="Run _From This Step" Click="RunFrom_Click"/>
+          <Separator/>
+          <MenuItem ui:MenuIcon.Name="arrow_shuffle_20_regular" Header="Randomized _Nest (Run One Per Session)" Click="Nest_Click"/>
+          <MenuItem ui:MenuIcon.Name="dismiss_20_regular" Header="Remove From Ne_st" Click="Unnest_Click"/>
+          <Separator/>
+          <MenuItem ui:MenuIcon.Name="folder_open_20_regular" Header="Move To _Group" SubmenuOpened="MoveToGroup_SubmenuOpened"><MenuItem Header="Loading" IsEnabled="False"/></MenuItem>
+          <MenuItem ui:MenuIcon.Name="dismiss_20_regular" Header="Remove From Gro_up" Click="RemoveFromGroup_Click"/>
+          <MenuItem ui:MenuIcon.Name="settings_20_regular" Header="_Edit Group" Click="EditGroup_Click"/>
+          <MenuItem ui:MenuIcon.Name="chevron_down_20_regular" Header="E_xpand" SubmenuOpened="FoldMenu_SubmenuOpened"><MenuItem Header="Expand This Group" Tag="expand-this" Click="FoldGroups_Click"/><MenuItem Header="Expand All Groups" Tag="expand-all" Click="FoldGroups_Click"/></MenuItem><MenuItem ui:MenuIcon.Name="chevron_right_20_regular" Header="Collapse" SubmenuOpened="FoldMenu_SubmenuOpened"><MenuItem Header="Collapse This Group" Tag="collapse-this" Click="FoldGroups_Click"/><MenuItem Header="Collapse All Groups" Tag="collapse-all" Click="FoldGroups_Click"/></MenuItem>
+          <Separator/>
+          <MenuItem ui:MenuIcon.Name="link_20_regular" Header="Use _API Value" Click="ApiValue_Click"/>
+          <MenuItem ui:MenuIcon.Name="target_20_regular" Header="_Target Context &amp; Outcome" Click="TargetContext_Click"/>
+        </MenuItem>
+        <MenuItem Header="R_un">
+          <MenuItem ui:MenuIcon.Name="play_20_regular" x:Name="RunMenuItem" Header="_Run Workflow" InputGestureText="F5" Click="Run_Click"/>
+          <MenuItem ui:MenuIcon.Name="pause_20_filled" x:Name="PauseMenuItem" Header="_Pause" InputGestureText="Ctrl" Click="Pause_Click"/>
+          <MenuItem ui:MenuIcon.Name="record_20_regular" x:Name="InsertRecordingMenuItem" Header="Record A Step _Here" InputGestureText="Alt" Click="InsertRecording_Click"/>
+          <MenuItem ui:MenuIcon.Name="stop_20_filled" x:Name="StopMenuItem" Header="_Stop" InputGestureText="F8" Click="Stop_Click"/>
+          <Separator/>
+          <MenuItem ui:MenuIcon.Name="pulse_20_regular" x:Name="SpeedMenu" Header="Replay S_peed">
+            <MenuItem Header="0.5×" Tag="0.5" Click="Speed_Click"/>
+            <MenuItem Header="1×" Tag="1" Click="Speed_Click"/>
+            <MenuItem Header="2×" Tag="2" Click="Speed_Click"/>
+            <MenuItem Header="4×" Tag="4" Click="Speed_Click"/>
+          </MenuItem>
+          <MenuItem ui:MenuIcon.Name="shield_20_regular" x:Name="RunConnectionMenu" Header="Run _Connection" SubmenuOpened="RunConnectionMenu_SubmenuOpened"><MenuItem Header="Loading" IsEnabled="False"/></MenuItem>
+          <MenuItem x:Name="MouseModeMenu" ui:MenuIcon.Name="cursor_20_regular" Header="_Mouse Input">
+            <MenuItem x:Name="MouseAutoMenuItem" Header="_Automatic" Tag="auto" Click="MouseMode_Click" ToolTip="Real mouse while AutoWeaver is in front; browser input when you are using another app or the real mouse cannot reach the target. Never pauses for focus."/>
+            <MenuItem x:Name="MouseRealMenuItem" Header="_Real Mouse Only" Tag="real" Click="MouseMode_Click" ToolTip="Always moves your real mouse. AutoWeaver stays in front and pauses if it loses focus."/>
+            <MenuItem x:Name="MouseBrowserMenuItem" Header="_Browser Input Only" Tag="browser" Click="MouseMode_Click" ToolTip="Never touches your real mouse; other apps stay free. Ctrl and F8 work while AutoWeaver is active."/>
+          </MenuItem>
+          <MenuItem x:Name="NaturalScrollMenuItem" ui:MenuIcon.Name="arrow_sort_20_regular" Header="Natural Mouse-_Wheel Scrolling" IsCheckable="True" Click="NaturalScroll_Click" ToolTip="This workflow scrolls with small mouse-wheel notches in each run's own rhythm (slower, human-like). Off: fast native scrolling, the default."/>
+          <MenuItem ui:MenuIcon.Name="pulse_20_regular" Header="_Page Errors During Runs" Click="ConsolePolicy_Click" ToolTip="What this workflow does when the page reports an error during a step: ignore, warn or fail (with exceptions for particular messages)"/>
+          <Separator/>
+          <MenuItem ui:MenuIcon.Name="calendar_clock_20_regular" x:Name="ScheduleMenuItem" Header="S_chedule" Click="Schedule_Click"/>
+        </MenuItem>
+        <MenuItem Header="_Browser">
+          <MenuItem ui:MenuIcon.Name="arrow_left_20_regular" Header="_Back" InputGestureText="Alt+Left" Click="Back_Click"/>
+          <MenuItem ui:MenuIcon.Name="arrow_clockwise_20_regular" Header="_Reload" Click="Reload_Click"/>
+          <MenuItem ui:MenuIcon.Name="dismiss_20_regular" Header="_Close Page (Release The Browser)" Click="ClosePage_Click"/>
+          <MenuItem x:Name="ReleaseBrowserMenuItem" ui:MenuIcon.Name="broom_20_regular" Header="Intelligent Browser _Memory Management" IsCheckable="True" IsChecked="True" Click="ReleaseBrowserSetting_Click" ToolTip="Automatically releases unused browser processes when no browser session or workflow needs them. Browsers start again when required."/>
+          <MenuItem ui:MenuIcon.Name="globe_20_regular" Header="_Address Bar" InputGestureText="Ctrl+L" Click="FocusAddress_Click"/>
+          <MenuItem ui:MenuIcon.Name="camera_20_regular" Header="Capture _Screenshot" Click="Screenshot_Click"/>
+          <Separator/>
+          <MenuItem ui:MenuIcon.Name="globe_20_regular" Header="Check Public _IP" Click="CheckIp_Click"/>
+        </MenuItem>
+        <MenuItem Header="Setti_ngs">
+          <MenuItem ui:MenuIcon.Name="shield_20_regular" x:Name="BrowserSettingsMenuItem" Header="Browser &amp; _VPN" Click="BrowserSettings_Click" ToolTip="User agents, NordVPN, privacy and WhatsApp alerts"/>
+          <MenuItem ui:MenuIcon.Name="globe_20_regular" Header="_Network &amp; Connections" Click="NetworkConnections_Click" ToolTip="Direct Internet, WireGuard VPNs and HTTP/HTTPS/SOCKS5 proxies: default connection, this workflow's connection, tests"/>
+          <MenuItem ui:MenuIcon.Name="sparkle_20_regular" Header="Autonomous Task _AI Connection" Click="AiConnection_Click" ToolTip="The hosted model used by the older Autonomous task step. AI Agent steps and AI Recovery use the AI Completion Agents menu."/>
+          <MenuItem ui:MenuIcon.Name="server_20_regular" x:Name="JobsServerMenuItem" Header="_Jobs Server" Click="JobsServer_Click" ToolTip="Run reports, screenshots and the schedule on your AW Jobs website"/>
+          <MenuItem ui:MenuIcon.Name="arrow_download_20_regular" Header="Browser &amp; Engine _Updates" Click="EngineUpdates_Click" ToolTip="Patchright, the private background browser, versions, history and rollback"/>
+          <Separator/>
+          <MenuItem x:Name="AutoGroupMenuItem" ui:MenuIcon.Name="tabs_20_regular" Header="Auto-Group Recorded Steps By _Page" IsCheckable="True" Click="AutoGroupSetting_Click" ToolTip="When you finish recording, the new steps are put in groups by page (Page 1, Page 2, …). Off by default. Existing groups are never changed; Undo is in the steps editor's Step tools menu." AutomationProperties.Name="Auto-group recorded steps by page"/>
+        </MenuItem>
+        <MenuItem Header="_Tools">
+          <MenuItem ui:MenuIcon.Name="server_20_regular" Header="Install _Server Worker" Click="InstallServerWorker_Click" ToolTip="Runs scheduled workflows in the background, even when the studio is closed"/>
+          <MenuItem ui:MenuIcon.Name="tab_desktop_20_regular" Header="Install _Display Driver" Click="InstallDisplayDriver_Click"/>
+          <Separator/>
+          <MenuItem ui:MenuIcon.Name="target_20_regular" Header="Information _Mapping" Click="InformationMapping_Click" ToolTip="Point at the information on the open page to capture it: lists, tables, detail fields or an API response"/>
+          <MenuItem ui:MenuIcon.Name="text_bullet_list_ltr_20_regular" Header="_Records" Click="Records_Click" ToolTip="Search, filter and export everything Data Fetch has saved as records, with each record's history across captures"/>
+          <MenuItem ui:MenuIcon.Name="globe_20_regular" Header="Website _Monitoring" Click="WebsiteMonitoring_Click" ToolTip="Every monitor in your workflows: what it opens, reads, saves and sends; Version History and saved files"/>
+          <MenuItem ui:MenuIcon.Name="shield_lock_20_regular" Header="Network _Kill Switch" Click="KillSwitch_Click" ToolTip="Server preflight, and the Windows Firewall kill switch for AutoWeaver's browsers: preview, install, emergency disable"/>
+        </MenuItem>
+        <MenuItem x:Name="AiAgentsMenu" Header="_Agents">
+          <MenuItem ui:MenuIcon.Name="sparkle_20_regular" Header="_Overview" Tag="Overview" Click="AiAgents_Click"/>
+          <MenuItem ui:MenuIcon.Name="add_20_regular" Header="_Agents And Connections" Tag="Agents" Click="AiAgents_Click" ToolTip="Add OpenAI, Claude, Gemini, Azure OpenAI or a local model; test the connection"/>
+          <MenuItem ui:MenuIcon.Name="arrow_sync_20_regular" Header="_Models" Tag="Models" Click="AiAgents_Click"/>
+          <MenuItem ui:MenuIcon.Name="shield_lock_20_regular" Header="_Local AI" Click="LocalAi_Click" ToolTip="Run a small AI model on this computer: no Python, nothing leaves the PC"/>
+          <MenuItem ui:MenuIcon.Name="shield_20_regular" Header="AI _Recovery Mode" Tag="Recovery" Click="AiAgents_Click" ToolTip="Where scheduled runs may ask an agent for help when the website changed"/>
+          <MenuItem ui:MenuIcon.Name="checkmark_20_regular" Header="A_pprovals" Tag="Approvals" Click="AiAgents_Click" ToolTip="Actions and questions from scheduled runs that wait for you"/>
+          <MenuItem ui:MenuIcon.Name="text_bullet_list_ltr_20_regular" Header="A_ctivity" Tag="Activity" Click="AiAgents_Click"/>
+          <MenuItem ui:MenuIcon.Name="pulse_20_regular" Header="_Usage" Tag="Usage" Click="AiAgents_Click"/>
+          <MenuItem ui:MenuIcon.Name="settings_20_regular" Header="_Settings" Tag="Settings" Click="AiAgents_Click"/>
+        </MenuItem>
+        <MenuItem Header="_View">
+          <MenuItem ui:MenuIcon.Name="panel_right_20_regular" x:Name="SidePanelMenuItem" Header="_Side Panel" InputGestureText="Ctrl+B" IsChecked="True" Click="ToggleSidePanel_Click"/>
+          <Separator/>
+          <MenuItem ui:MenuIcon.Name="list_20_regular" Header="S_teps" InputGestureText="Ctrl+1" Tag="0" Click="ShowTab_Click"/>
+          <MenuItem ui:MenuIcon.Name="braces_variable_20_regular" Header="_Variables" InputGestureText="Ctrl+2" Tag="1" Click="ShowTab_Click"/>
+          <MenuItem ui:MenuIcon.Name="document_text_20_regular" Header="Run _Log" InputGestureText="Ctrl+3" Tag="2" Click="ShowTab_Click"/>
+        </MenuItem>
+        <MenuItem Header="_Help"><MenuItem ui:MenuIcon.Name="info_20_regular" Header="_About AutoWeaver" Click="About_Click"/></MenuItem>
+      </Menu>
+    </Border>
+
+    <Grid Grid.Row="1">
+      <Grid.ColumnDefinitions><ColumnDefinition Width="*" MinWidth="420"/><ColumnDefinition x:Name="SplitterColumn" Width="Auto"/><ColumnDefinition x:Name="SideColumn" Width="360" MinWidth="280" MaxWidth="720"/></Grid.ColumnDefinitions>
+
+      <!-- Browser: one compact toolbar, then the page. -->
+      <DockPanel>
+        <Border x:Name="ToolbarBar" DockPanel.Dock="Top" Background="{StaticResource Chrome}" BorderBrush="{StaticResource Line}" BorderThickness="0,0,0,1" Padding="6,4" SizeChanged="ToolbarBar_SizeChanged">
+          <!-- This row keeps the 0.13.0 flat toolbar look (by request): Tool and ToolIcon resolve to the flat styles here. -->
+          <Border.Resources>
+            <Style x:Key="Tool" TargetType="Button" BasedOn="{StaticResource ToolbarFlat}"/>
+            <Style x:Key="ToolIcon" TargetType="Button" BasedOn="{StaticResource ToolbarFlatIcon}"/>
+          </Border.Resources>
+          <DockPanel x:Name="ToolbarDock">
+            <StackPanel x:Name="ToolbarLeft" Orientation="Horizontal" DockPanel.Dock="Left">
+              <Button x:Name="RecordButton" Style="{StaticResource Tool}" Click="Record_Click" ToolTip="Record a new workflow"><StackPanel Orientation="Horizontal"><ui:FluentIcon Data="{StaticResource Fi.record_20_filled}" Size="16" Foreground="{StaticResource Error}" Margin="0,0,6,0"/><TextBlock x:Name="RecordLabel" Text="Record"/></StackPanel></Button>
+              <Button x:Name="AppendButton" Style="{StaticResource ToolIcon}" Click="Append_Click" ToolTip="Append: record immediately after the selected step, keeping later steps in place."><ui:FluentIcon Data="{StaticResource Fi.add_20_regular}" Size="16"/></Button>
+              <Button x:Name="InspectButton" Style="{StaticResource Tool}" Click="Inspect_Click" ToolTip="Pick an element without activating it. Choose an action in the step editor."><StackPanel Orientation="Horizontal"><ui:FluentIcon Data="{StaticResource Fi.target_20_regular}" Size="16" Margin="0,0,6,0"/><TextBlock Text="Inspect"/></StackPanel></Button>
+              <Border Style="{StaticResource Sep}"/>
+              <Button x:Name="RunButton" Style="{StaticResource Tool}" Click="Run_Click" ToolTip="Run workflow (F5)"><StackPanel Orientation="Horizontal"><ui:FluentIcon Data="{StaticResource Fi.play_20_filled}" Size="17" Foreground="{StaticResource Success}" Margin="0,0,6,0"/><TextBlock Text="Run"/></StackPanel></Button>
+              <Button x:Name="RunDebugButton" Style="{StaticResource Tool}" Click="RunDebug_Click" ToolTip="Live run with offline visual captures"><StackPanel Orientation="Horizontal"><ui:FluentIcon Data="{StaticResource Fi.bug_20_regular}" Size="16" Foreground="{StaticResource AccentText}" Margin="0,0,6,0"/><TextBlock Text="Run Debug"/></StackPanel></Button>
+              <Button x:Name="AiModeButton" Style="{StaticResource Tool}" Click="AiMode_Click" ToolTip="AI Mode: ask about this page, or let AI act on it (Ask / Act). Nothing is sent until you ask." Margin="2,0,0,0"><StackPanel Orientation="Horizontal"><ui:FluentIcon x:Name="AiModeIcon" Data="{StaticResource Fi.sparkle_20_regular}" Size="16" Foreground="{StaticResource AccentText}" Margin="0,0,6,0"/><TextBlock x:Name="AiModeLabel" Text="AI Mode"/></StackPanel></Button>
+              <Button x:Name="ReviewDebugButton" Style="{StaticResource Tool}" Click="ReviewDebug_Click" ToolTip="Offline debug replay; no website submissions"><StackPanel Orientation="Horizontal"><ui:FluentIcon Data="{StaticResource Fi.history_20_regular}" Size="16" Foreground="{StaticResource AccentText}" Margin="0,0,6,0"/><TextBlock Text="Review"/></StackPanel></Button>
+              <Button x:Name="PauseButton" Style="{StaticResource ToolIcon}" Click="Pause_Click" IsEnabled="False" ToolTip="Pause (Ctrl)" Margin="2,0,0,0"><ui:FluentIcon Data="{StaticResource Fi.pause_20_filled}" Size="16" x:Name="PauseIcon" Foreground="{StaticResource Warning}"/></Button>
+              <Button x:Name="StopButton" Style="{StaticResource ToolIcon}" Click="Stop_Click" IsEnabled="False" ToolTip="Stop (F8)"><ui:FluentIcon Data="{StaticResource Fi.stop_20_filled}" Size="16" Foreground="{StaticResource Error}"/></Button>
+              <Border Style="{StaticResource Sep}"/>
+              <Button Style="{StaticResource ToolIcon}" Click="Back_Click" ToolTip="Back (Alt+Left)"><ui:FluentIcon Data="{StaticResource Fi.arrow_left_20_regular}" Size="16"/></Button>
+              <Button Style="{StaticResource ToolIcon}" Click="Reload_Click" ToolTip="Refresh"><ui:FluentIcon Data="{StaticResource Fi.arrow_clockwise_20_regular}" Size="16"/></Button>
+              <Button Style="{StaticResource ToolIcon}" Click="ClosePage_Click" ToolTip="Close page: empties the Studio and releases its browser (it starts again when needed)" AutomationProperties.Name="Close page"><ui:FluentIcon Data="{StaticResource Fi.dismiss_20_regular}" Size="15"/></Button>
+            </StackPanel>
+            <StackPanel Orientation="Horizontal" DockPanel.Dock="Right">
+              <Button x:Name="SpeedButton" Style="{StaticResource Tool}" Content="1×" Click="SpeedCycle_Click" ToolTip="Replay speed · click to change"/>
+              <ui:FluentIcon Data="{StaticResource Fi.arrow_repeat_all_20_regular}" Size="15" Foreground="{StaticResource Muted}" Margin="6,0,4,0" ToolTip="Repeat count"/>
+              <TextBox x:Name="RepeatBox" Text="1" Width="34" Height="24" HorizontalContentAlignment="Center" AutomationProperties.Name="Repeat count" ToolTip="Repeat count (1–100)"/>
+              <Button Style="{StaticResource ToolIcon}" Click="Screenshot_Click" ToolTip="Capture browser screenshot" Margin="4,0,0,0"><ui:FluentIcon Data="{StaticResource Fi.camera_20_regular}" Size="16"/></Button>
+            </StackPanel>
+            <DockPanel x:Name="AddressPanel" Margin="6,0">
+              <Button x:Name="GoButton" DockPanel.Dock="Right" Style="{StaticResource ToolIcon}" Click="Go_Click" ToolTip="Go" Margin="2,0,0,0"><ui:FluentIcon Data="{StaticResource Fi.arrow_right_20_regular}" Size="16"/></Button>
+              <Button x:Name="LocalPageButton" DockPanel.Dock="Right" Style="{StaticResource Tool}" Click="OpenLocalPage_Click" ToolTip="Open a local HTML or MHTML page for offline recording"><StackPanel Orientation="Horizontal"><ui:FluentIcon Data="{StaticResource Fi.folder_open_20_regular}" Size="13" Margin="0,0,5,0"/><TextBlock Text="Open File" VerticalAlignment="Center"/></StackPanel></Button>
+              <TextBox x:Name="AddressBox" Text="https://www.google.com/" Height="26" KeyDown="Address_KeyDown" FontSize="12" AutomationProperties.Name="Website address"/>
+            </DockPanel>
+          </DockPanel>
+        </Border>
+        <!-- Repair bar: shown when a website changed and the workflow needs updating. Not a dialog, so it never blocks schedules. -->
+        <Border x:Name="RepairBar" DockPanel.Dock="Top" Visibility="Collapsed" Background="{StaticResource Banner.Warning}" BorderBrush="{StaticResource Warning}" BorderThickness="0,0,0,1" Padding="10,7">
+          <DockPanel>
+            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center" Margin="12,0,0,0">
+              <Button x:Name="RepairPrimaryButton" Style="{StaticResource Primary}" Padding="10,3" FontSize="12" Click="RepairPrimary_Click" Margin="0,0,6,0"/>
+              <Button x:Name="RepairSecondaryButton" Style="{StaticResource Small}" Click="RepairSecondary_Click" Margin="0,0,6,0"/>
+              <Button x:Name="RepairStopButton" Style="{StaticResource Small}" Content="Stop run" Click="Stop_Click"/>
+            </StackPanel>
+            <ui:FluentIcon x:Name="RepairIcon" DockPanel.Dock="Left" Data="{StaticResource Fi.info_20_regular}" Size="18" Foreground="{StaticResource Warning}" VerticalAlignment="Center" Margin="0,0,10,0"/>
+            <StackPanel VerticalAlignment="Center">
+              <TextBlock x:Name="RepairTitle" FontWeight="SemiBold" FontSize="13" Foreground="{StaticResource Warning}" TextWrapping="Wrap"/>
+              <TextBlock x:Name="RepairDetail" FontSize="11" Foreground="{StaticResource Text}" TextWrapping="Wrap" Margin="0,2,0,0"/>
+            </StackPanel>
+          </DockPanel>
+        </Border>
+        <!-- AI Mode: the assistant panel beside the page (the page resizes; nothing is covered). Created on first use. -->
+        <Border x:Name="AiModeHost" DockPanel.Dock="Right" Visibility="Collapsed"/>
+        <!-- The Studio browser exists only while a page or an operation needs it (MainWindow.StudioBrowser.cs). Without one,
+             this native placeholder is shown: no WebView2, no browser process. -->
+        <Border x:Name="BrowserHost" Background="{StaticResource Bg}">
+          <Grid x:Name="BrowserPlaceholder" Background="{StaticResource Bg}">
+            <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center" MaxWidth="460" Margin="24">
+              <!-- The app's logo (loaded from Assets\AutoWeaver.png in ShowStudioBrowserState). -->
+              <Image x:Name="PlaceholderLogo" Width="128" Height="128" HorizontalAlignment="Center" Margin="0,0,0,18" RenderOptions.BitmapScalingMode="HighQuality"/>
+              <TextBlock x:Name="PlaceholderTitle" Text="The web is your playground." Style="{StaticResource SectionTitle}" HorizontalAlignment="Center" TextAlignment="Center"/>
+              <TextBlock x:Name="PlaceholderDetail" Style="{StaticResource HelpText}" TextAlignment="Center" HorizontalAlignment="Center" Margin="0,6,0,0"/>
+            </StackPanel>
+          </Grid>
+        </Border>
+      </DockPanel>
+
+      <GridSplitter x:Name="SideSplitter" Grid.Column="1" Width="4" HorizontalAlignment="Stretch" Background="{StaticResource Line}" ResizeBehavior="PreviousAndNext" Focusable="False"/>
+
+      <!-- Side panel: workflow picker + steps, variables and log. -->
+      <Border x:Name="SidePanel" Grid.Column="2" Background="{StaticResource Panel}">
+        <DockPanel>
+          <Border DockPanel.Dock="Top" BorderBrush="{StaticResource Line}" BorderThickness="0,0,0,1" Padding="8,7,6,6">
+            <StackPanel>
+              <DockPanel>
+                <StackPanel Orientation="Horizontal" DockPanel.Dock="Right" Margin="4,0,0,0">
+                  <Button Style="{StaticResource ToolIcon}" Click="New_Click" ToolTip="New workflow (Ctrl+N)"><ui:FluentIcon Data="{StaticResource Fi.document_add_20_regular}" Size="16"/></Button>
+                  <Button Style="{StaticResource ToolIcon}" Click="Save_Click" ToolTip="Save workflow (Ctrl+S)"><ui:FluentIcon Data="{StaticResource Fi.save_20_regular}" Size="16"/></Button>
+                  <Button x:Name="DeleteWorkflowButton" Style="{StaticResource ToolIcon}" Click="DeleteWorkflow_Click" ToolTip="Delete saved workflow"><ui:FluentIcon Data="{StaticResource Fi.delete_20_regular}" Size="16"/></Button>
+                </StackPanel>
+                <Border x:Name="WorkflowBar" Background="{StaticResource Field}" BorderBrush="{StaticResource Line}" BorderThickness="1" CornerRadius="{StaticResource ControlRadius}" Height="30">
+                  <DockPanel>
+                    <ComboBox x:Name="LibraryList" DockPanel.Dock="Right" Width="30" Style="{StaticResource WorkflowPicker}" Tag="{Binding ElementName=WorkflowBar}" SelectionChanged="Library_SelectionChanged" ToolTip="Switch workflow (Ctrl+O)">
+                      <ComboBox.ItemTemplate><DataTemplate><DockPanel ToolTip="{Binding LastRunText}"><TextBlock DockPanel.Dock="Right" Text="{Binding Steps.Count, StringFormat={}{0} steps}" Foreground="{StaticResource Muted}" FontSize="11" Margin="12,0,0,0" VerticalAlignment="Center"/><TextBlock Text="{Binding Name}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/></DockPanel></DataTemplate></ComboBox.ItemTemplate>
+                    </ComboBox>
+                    <TextBox x:Name="WorkflowName" Text="{Binding Name, UpdateSourceTrigger=PropertyChanged}" FontWeight="SemiBold" Background="Transparent" BorderThickness="0" Padding="6,0" ToolTip="Workflow name · type to rename" AutomationProperties.Name="Workflow name"/>
+                  </DockPanel>
+                </Border>
+              </DockPanel>
+            </StackPanel>
+          </Border>
+
+          <TabControl x:Name="SideTabs" Style="{StaticResource SegmentTabs}" ItemContainerStyle="{StaticResource SegmentTab}" SelectionChanged="SideTabs_SelectionChanged">
+            <TabItem AutomationProperties.Name="Steps">
+              <TabItem.Header><StackPanel Orientation="Horizontal"><ui:FluentIcon Data="{StaticResource Fi.text_bullet_list_ltr_20_regular}" Size="14" Margin="0,0,6,0" VerticalAlignment="Center" Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=TabItem}}"/><TextBlock Text="Steps" VerticalAlignment="Center"/><Border Margin="5,0,0,0" Padding="5,0" CornerRadius="7" Background="#1FFFFFFF" VerticalAlignment="Center"><TextBlock x:Name="StepCount" Text="0" FontSize="11" Foreground="{StaticResource Muted}"/></Border></StackPanel></TabItem.Header>
+              <Grid x:Name="StepsGrid" SizeChanged="StepsGrid_SizeChanged">
+                <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*" MinHeight="60"/><RowDefinition Height="5"/><RowDefinition x:Name="StepEditorRow" Height="300" MinHeight="90"/></Grid.RowDefinitions>
+                <DockPanel Margin="4,3,4,3">
+                  <Button x:Name="AddButton" Style="{StaticResource Tool}" Click="Add_Click" DockPanel.Dock="Left"><StackPanel Orientation="Horizontal"><ui:FluentIcon Data="{StaticResource Fi.add_20_regular}" Size="17" Foreground="{StaticResource Success}" Margin="0,0,6,0"/><TextBlock Text="Add step"/></StackPanel></Button>
+                  <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                    <Button Style="{StaticResource ToolIcon}" Click="Up_Click" ToolTip="Move up (Alt+Up)"><ui:FluentIcon Data="{StaticResource Fi.arrow_up_20_regular}" Size="15"/></Button>
+                    <Button Style="{StaticResource ToolIcon}" Click="Down_Click" ToolTip="Move down (Alt+Down)"><ui:FluentIcon Data="{StaticResource Fi.arrow_down_20_regular}" Size="15"/></Button>
+                    <Button Style="{StaticResource ToolIcon}" Click="Duplicate_Click" ToolTip="Duplicate (Ctrl+D)"><ui:FluentIcon Data="{StaticResource Fi.copy_20_regular}" Size="15"/></Button>
+                    <Button Style="{StaticResource ToolIcon}" Click="DeleteStep_Click" ToolTip="Delete step (Del)"><ui:FluentIcon Data="{StaticResource Fi.delete_20_regular}" Size="15"/></Button>
+                    <Border Style="{StaticResource Sep}" Margin="3,0"/>
+                    <Button Style="{StaticResource ToolIcon}" Click="RunStep_Click" ToolTip="Run this step"><ui:FluentIcon Data="{StaticResource Fi.play_20_regular}" Size="14"/></Button>
+                    <Button Style="{StaticResource ToolIcon}" Click="RunFrom_Click" ToolTip="Run from this step"><ui:FluentIcon Data="{StaticResource Fi.next_20_regular}" Size="15"/></Button>
+                    <Border Style="{StaticResource Sep}" Margin="3,0"/>
+                    <Button x:Name="NestButton" Style="{StaticResource ToolIcon}" Click="Nest_Click" ToolTip="Randomized nest: Ctrl+click two or more steps first. Each run performs only one of them."><ui:FluentIcon Data="{StaticResource Fi.arrow_shuffle_20_regular}" Size="15"/></Button>
+                    <Button Style="{StaticResource ToolIcon}" Click="Unnest_Click" ToolTip="Un-nest: remove the selected steps from their nest. They will all run again."><ui:FluentIcon Data="{StaticResource Fi.dismiss_20_regular}" Size="14"/></Button>
+                    <Border Style="{StaticResource Sep}" Margin="3,0"/>
+                    <Button x:Name="StepToolsButton" Style="{StaticResource ToolIcon}" Click="StepTools_Click" ToolTip="Step Tools: Auto Group Steps By Page, Clean Up Steps" AutomationProperties.Name="Step tools"><ui:FluentIcon Data="{StaticResource Fi.settings_20_regular}" Size="15"/></Button>
+                  </StackPanel>
+                </DockPanel>
+                <ListBox x:Name="StepsList" Grid.Row="1" Margin="4,0,2,4" ItemsSource="{Binding Steps}" ItemContainerStyle="{StaticResource StepItem}" SelectionMode="Extended" SelectionChanged="Steps_SelectionChanged" PreviewMouseRightButtonDown="Steps_RightClick" KeyDown="StepsList_KeyDown" AllowDrop="True" PreviewMouseLeftButtonDown="Steps_DragStart" PreviewMouseMove="Steps_DragMove" DragOver="Steps_DragOver" DragLeave="Steps_DragLeave" Drop="Steps_Drop" ToolTip="Ctrl+click or Shift+click to select several steps, then choose Nest to run one of them per session." ToolTipService.InitialShowDelay="1500">
+                  <ListBox.ContextMenu><ContextMenu><MenuItem ui:MenuIcon.Name="folder_open_20_regular" Header="Move To Group" SubmenuOpened="MoveToGroup_SubmenuOpened"><MenuItem Header="Loading" IsEnabled="False"/></MenuItem><MenuItem ui:MenuIcon.Name="dismiss_20_regular" Header="Remove From Group" Click="RemoveFromGroup_Click"/><MenuItem ui:MenuIcon.Name="settings_20_regular" Header="Edit Group" Click="EditGroup_Click"/><MenuItem ui:MenuIcon.Name="chevron_down_20_regular" Header="Expand" SubmenuOpened="FoldMenu_SubmenuOpened"><MenuItem Header="Expand This Group" Tag="expand-this" Click="FoldGroups_Click"/><MenuItem Header="Expand All Groups" Tag="expand-all" Click="FoldGroups_Click"/></MenuItem><MenuItem ui:MenuIcon.Name="chevron_right_20_regular" Header="Collapse" SubmenuOpened="FoldMenu_SubmenuOpened"><MenuItem Header="Collapse This Group" Tag="collapse-this" Click="FoldGroups_Click"/><MenuItem Header="Collapse All Groups" Tag="collapse-all" Click="FoldGroups_Click"/></MenuItem><Separator/><MenuItem ui:MenuIcon.Name="link_20_regular" Header="Use API Value" Click="ApiValue_Click"/><Separator/><MenuItem ui:MenuIcon.Name="arrow_shuffle_20_regular" Header="Randomized Nest (Run One Per Session)" Click="Nest_Click"/><MenuItem ui:MenuIcon.Name="dismiss_20_regular" Header="Remove From Nest" Click="Unnest_Click"/><Separator/><MenuItem ui:MenuIcon.Name="play_20_regular" Header="Run This Step" Click="RunStep_Click"/><MenuItem ui:MenuIcon.Name="next_20_regular" Header="Run From This Step" Click="RunFrom_Click"/><Separator/><MenuItem ui:MenuIcon.Name="copy_20_regular" Header="Duplicate" InputGestureText="Ctrl+D" Click="Duplicate_Click"/><MenuItem ui:MenuIcon.Name="delete_20_regular" x:Name="StepsListDeleteMenuItem" Header="Delete" InputGestureText="Del" Click="DeleteStep_Click"/></ContextMenu></ListBox.ContextMenu>
+                  <ListBox.ItemTemplate><DataTemplate>
+                   <StackPanel>
+                    <!-- Group header: shown above the first step of each run of a group. Click to fold or unfold. -->
+                    <Grid x:Name="GroupHeaderHost">
+                    <Button x:Name="GroupHeaderRow" Click="GroupHeader_Click" Tag="{Binding}" Cursor="Hand" Focusable="False" Visibility="Collapsed" Margin="0,3,0,3" HorizontalContentAlignment="Stretch" ToolTip="Click to fold or unfold. Double-click (or F2) to rename. Drag to move the whole group. Right-click for group options.">
+                      <Button.Template><ControlTemplate TargetType="Button"><Border x:Name="Shell" CornerRadius="4,4,0,0" Padding="5,4,6,4"><Border.Background><LinearGradientBrush StartPoint="0,0" EndPoint="0,1"><GradientStop Offset="0" Color="{Binding GroupHeaderTop, TargetNullValue=Transparent}"/><GradientStop Offset="1" Color="{Binding GroupHeaderBottom, TargetNullValue=Transparent}"/></LinearGradientBrush></Border.Background><ContentPresenter/></Border><ControlTemplate.Triggers><Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Shell" Property="Opacity" Value="0.85"/></Trigger></ControlTemplate.Triggers></ControlTemplate></Button.Template>
+                      <DockPanel>
+                        <ui:FluentIcon x:Name="GroupChevron" DockPanel.Dock="Left" Data="{StaticResource Fi.chevron_down_20_regular}" Size="12" Foreground="{StaticResource Muted}" Margin="0,0,5,0"/>
+                        <!-- The group's folder, in the group's colour: a lighter back with its tab, and the front panel. -->
+                        <Viewbox DockPanel.Dock="Left" Width="14" Height="14" VerticalAlignment="Center" Margin="0,0,6,0">
+                          <Canvas Width="20" Height="20">
+                            <Path Fill="{Binding GroupColor, TargetNullValue=Transparent}" Opacity="0.6" Data="M 2 5.5 C 2 4.67 2.67 4 3.5 4 H 7.4 C 7.8 4 8.18 4.16 8.46 4.44 L 9.62 5.6 H 16.5 C 17.33 5.6 18 6.27 18 7.1 V 9 H 2 Z"/>
+                            <Path Fill="{Binding GroupColor, TargetNullValue=Transparent}" Data="M 2 8.5 C 2 7.67 2.67 7 3.5 7 H 16.5 C 17.33 7 18 7.67 18 8.5 V 14.5 C 18 15.33 17.33 16 16.5 16 H 3.5 C 2.67 16 2 15.33 2 14.5 Z"/>
+                          </Canvas>
+                        </Viewbox>
+                        <TextBlock Text="{Binding GroupHeader}" FontSize="11" FontWeight="SemiBold" Foreground="{Binding GroupColor, TargetNullValue={StaticResource Text}}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
+                      </DockPanel>
+                    </Button>
+                    <TextBox x:Name="GroupRenameBox" Visibility="Collapsed" Margin="0,2,0,2" FontSize="11" FontWeight="SemiBold" MaxLength="200" AutomationProperties.Name="Group name" AutomationProperties.HelpText="Enter saves the new name, Escape cancels." ToolTip="Enter saves, Escape cancels"/>
+                    </Grid>
+                    <Border x:Name="GroupBar" BorderBrush="{Binding GroupColor, TargetNullValue=Transparent}" Background="{Binding GroupTint, TargetNullValue=Transparent}" CornerRadius="0,4,4,0" BorderThickness="0" Padding="0">
+                    <Border x:Name="NestBar" BorderBrush="{StaticResource Accent}" BorderThickness="0" Padding="0">
+                      <Grid>
+                        <Grid.ColumnDefinitions><ColumnDefinition Width="20"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                        <ui:FluentIcon Data="{Binding Kind, Converter={StaticResource StepIcon}}" Size="15" Foreground="{Binding GroupColor, TargetNullValue={StaticResource AccentText}}" HorizontalAlignment="Center"/>
+                        <DockPanel Grid.Column="1" Margin="4,0,0,0">
+                          <ui:FluentIcon x:Name="NestIcon" DockPanel.Dock="Left" Data="{StaticResource Fi.arrow_shuffle_20_regular}" Size="13" Foreground="{StaticResource AccentText}" Margin="0,0,3,0" Visibility="Collapsed"/>
+                          <TextBlock x:Name="NestText" DockPanel.Dock="Left" Text="{Binding NestCaption}" Foreground="{StaticResource AccentText}" FontSize="10" FontWeight="SemiBold" VerticalAlignment="Center" Margin="0,0,6,0" MaxWidth="110" TextTrimming="CharacterEllipsis" Visibility="Collapsed"/>
+                          <TextBlock TextTrimming="CharacterEllipsis" VerticalAlignment="Center" FontSize="12"><Run Text="{Binding Label, Mode=OneWay}" FontWeight="SemiBold"/><Run Text="  "/><Run Text="{Binding Summary, Mode=OneWay}" Foreground="{StaticResource Muted}" FontSize="11"/></TextBlock>
+                        </DockPanel>
+                        <TextBlock Grid.Column="2" Text="{Binding Status}" FontSize="10" VerticalAlignment="Center" Margin="6,0,0,0"><TextBlock.Style><Style TargetType="TextBlock"><Setter Property="Foreground" Value="{StaticResource Success}"/><Style.Triggers><DataTrigger Binding="{Binding Status}" Value="Needs repair"><Setter Property="Foreground" Value="{StaticResource Warning}"/></DataTrigger><DataTrigger Binding="{Binding Status}" Value="Failed"><Setter Property="Foreground" Value="{StaticResource Error}"/></DataTrigger><DataTrigger Binding="{Binding Status}" Value="Running"><Setter Property="Foreground" Value="{StaticResource AccentText}"/><Setter Property="FontWeight" Value="Bold"/><Setter Property="ToolTip" Value="Running now. Every other step can be deleted during the run; this one once it has finished."/></DataTrigger></Style.Triggers></Style></TextBlock.Style></TextBlock>
+                        <CheckBox Grid.Column="3" IsChecked="{Binding Enabled}" IsEnabled="{Binding Tag, RelativeSource={RelativeSource AncestorType=ListBox}, TargetNullValue=True, FallbackValue=True}" Style="{StaticResource StepTick}" ToolTip="Include this step in replay" AutomationProperties.Name="{Binding Label, StringFormat=Include step: {0}}" VerticalAlignment="Center" Margin="6,0,0,0"/>
+                      </Grid>
+                    </Border>
+                    </Border>
+                   </StackPanel>
+                    <DataTemplate.Triggers>
+                      <DataTrigger Binding="{Binding HasGroupHeader}" Value="True"><Setter TargetName="GroupHeaderRow" Property="Visibility" Value="Visible"/></DataTrigger>
+                      <DataTrigger Binding="{Binding GroupCollapsed}" Value="True"><Setter TargetName="GroupChevron" Property="Data" Value="{StaticResource Fi.chevron_right_20_regular}"/></DataTrigger>
+                      <DataTrigger Binding="{Binding GroupHeaderOnly}" Value="True"><Setter TargetName="GroupBar" Property="Visibility" Value="Collapsed"/></DataTrigger>
+                      <DataTrigger Binding="{Binding GroupColor, Converter={StaticResource IsSet}}" Value="True"><Setter TargetName="GroupBar" Property="BorderThickness" Value="3,0,0,0"/><Setter TargetName="GroupBar" Property="Padding" Value="6,0,0,0"/></DataTrigger>
+                      <DataTrigger Binding="{Binding IsNested}" Value="True"><Setter TargetName="NestBar" Property="BorderThickness" Value="2,0,0,0"/><Setter TargetName="NestBar" Property="Padding" Value="5,0,0,0"/><Setter TargetName="NestText" Property="Visibility" Value="Visible"/><Setter TargetName="NestIcon" Property="Visibility" Value="Visible"/></DataTrigger></DataTemplate.Triggers>
+                  </DataTemplate></ListBox.ItemTemplate>
+                </ListBox>
+                <GridSplitter Grid.Row="2" Height="5" HorizontalAlignment="Stretch" VerticalAlignment="Stretch" Background="Transparent" ResizeDirection="Rows" Focusable="False" DragCompleted="StepSplitter_DragCompleted"/>
+                <Border Grid.Row="3" BorderBrush="{StaticResource Line}" BorderThickness="0,1,0,0">
+                  <ScrollViewer VerticalScrollBarVisibility="Auto">
+                    <StackPanel x:Name="EditorPanel" Margin="10,0,10,8">
+                      <Border x:Name="RunningEditNote" Visibility="Collapsed" Margin="0,8,0,0" Padding="8,5" CornerRadius="4" BorderThickness="1" BorderBrush="{StaticResource Warning}"><TextBlock TextWrapping="Wrap" FontSize="11" Foreground="{StaticResource Warning}" Text="This step is running now. Your changes are kept and apply as soon as it has finished: the running action is never changed halfway or run twice."/></Border>
+                      <StackPanel x:Name="NestPanel" Visibility="Collapsed"><TextBlock Text="Randomized nest · one step runs per sessioN" Style="{StaticResource Label}"/><Grid><Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="130"/></Grid.ColumnDefinitions><TextBox Text="{Binding Name, UpdateSourceTrigger=PropertyChanged}" ToolTip="Nest name" Margin="0,0,6,0"/><ComboBox Grid.Column="1" SelectedValue="{Binding Mode}" SelectedValuePath="Tag" ToolTip="Random: any member each run. In turn: members one after another across runs."><ComboBoxItem Content="Pick at random" Tag="random"/><ComboBoxItem Content="In turn" Tag="rotate"/></ComboBox></Grid><TextBlock x:Name="NestHelp" TextWrapping="Wrap" FontSize="10" Foreground="{StaticResource Muted}" Margin="0,4,0,0"/></StackPanel>
+                      <TextBlock Text="Step" Style="{StaticResource Label}"/>
+                      <Grid><Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="130"/></Grid.ColumnDefinitions><TextBox Text="{Binding Label, UpdateSourceTrigger=PropertyChanged}" ToolTip="Step name" Margin="0,0,6,0"/><ComboBox x:Name="KindBox" Grid.Column="1" SelectedValue="{Binding Kind}" SelectedValuePath="Tag" SelectionChanged="Kind_SelectionChanged"/></Grid>
+                      <WrapPanel x:Name="LogicPanel" Visibility="Collapsed" Margin="0,6,0,0">
+                        <Button x:Name="ConfigureButton" Style="{StaticResource Small}" Click="ConfigureStep_Click" ToolTip="Open the guided editor for this step"><StackPanel Orientation="Horizontal"><ui:FluentIcon Data="{StaticResource Fi.settings_20_regular}" Size="13" Margin="0,0,5,0"/><TextBlock Text="Configure"/></StackPanel></Button>
+                        <Button x:Name="HistoryButton" Style="{StaticResource Small}" Click="StepHistory_Click" Margin="6,0,0,0" ToolTip="Every observation, change and alert of this Change Detection step"><TextBlock Text="Version History"/></Button>
+                      </WrapPanel>
+                      <TextBlock Text="Target selector" Style="{StaticResource Label}"/>
+                      <DockPanel><Button DockPanel.Dock="Right" Style="{StaticResource Small}" Click="Retarget_Click" Margin="4,0,0,0" ToolTip="Replace this step target by picking an element on the page"><StackPanel Orientation="Horizontal"><ui:FluentIcon Data="{StaticResource Fi.cursor_click_20_regular}" Size="13" Margin="0,0,5,0"/><TextBlock Text="Pick" VerticalAlignment="Center"/></StackPanel></Button><Button DockPanel.Dock="Right" Style="{StaticResource Small}" Click="TestSelector_Click" Margin="4,0,0,0" ToolTip="Highlight what this selector finds on the page"><StackPanel Orientation="Horizontal"><ui:FluentIcon Data="{StaticResource Fi.target_20_regular}" Size="13" Margin="0,0,5,0"/><TextBlock Text="Test" VerticalAlignment="Center"/></StackPanel></Button><TextBox Text="{Binding Selector, UpdateSourceTrigger=PropertyChanged}" FontFamily="Consolas" FontSize="11" ToolTip="CSS selector. Inspect to select from the page."/></DockPanel>
+                      <Button Click="TargetContext_Click" HorizontalAlignment="Left" Style="{StaticResource Small}" Margin="0,5,0,0"><StackPanel Orientation="Horizontal"><ui:FluentIcon Data="{StaticResource Fi.settings_20_regular}" Size="13" Margin="0,0,5,0"/><TextBlock Text="Target Context &amp; Outcome" VerticalAlignment="Center"/></StackPanel></Button>
+                      <TextBlock x:Name="ValueLabel" Text="Value or variable {{name}}" Style="{StaticResource Label}"/>
+                      <DockPanel><Button x:Name="ApiValueButton" Content="API value" DockPanel.Dock="Right" Click="ApiValue_Click" Style="{StaticResource Small}" Margin="4,0,0,0" ToolTip="Fetch this value from an API endpoint on every execution"/><TextBox x:Name="StepValueBox" Text="{Binding Value, UpdateSourceTrigger=PropertyChanged}" ToolTip="Use {{variable_name}} for values supplied at runtime"/></DockPanel>
+                      <TextBlock x:Name="ApiValueHint" TextWrapping="Wrap" FontSize="10" Foreground="{StaticResource Muted}" Margin="0,3,0,0"/>
+                      <TextBlock Text="Page address or expected origin" Style="{StaticResource Label}"/>
+                      <TextBox Text="{Binding Url, UpdateSourceTrigger=PropertyChanged}" FontSize="11"/>
+                      <Grid>
+                        <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="*"/><ColumnDefinition Width="*"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                        <StackPanel Margin="0,0,6,0"><TextBlock Text="Delay (ms)" Style="{StaticResource Label}"/><TextBox Text="{Binding DelayMs, UpdateSourceTrigger=LostFocus}" ToolTip="Delay / wait in milliseconds"/></StackPanel>
+                        <StackPanel Grid.Column="1" Margin="0,0,6,0"><TextBlock Text="Timeout (ms)" Style="{StaticResource Label}"/><TextBox Text="{Binding TimeoutMs, UpdateSourceTrigger=LostFocus}"/></StackPanel>
+                        <StackPanel Grid.Column="2" Margin="0,0,6,0"><TextBlock Text="X" Style="{StaticResource Label}" ToolTip="Scroll X / pointer X"/><TextBox Text="{Binding X}" ToolTip="Scroll X / pointer X"/></StackPanel>
+                        <StackPanel Grid.Column="3"><TextBlock Text="Y" Style="{StaticResource Label}" ToolTip="Scroll Y / pointer Y"/><TextBox Text="{Binding Y}" ToolTip="Scroll Y / pointer Y"/></StackPanel>
+                      </Grid>
+                      <CheckBox IsChecked="{Binding Optional}" Content="Optional hover (skip if unavailable)" FontSize="12" Margin="0,8,0,0" ToolTip="Applies to Hover steps only. Clicks and form actions always stop on failure."/>
+                      <TextBlock x:Name="ActionHelp" TextWrapping="Wrap" FontSize="11" Foreground="{StaticResource Muted}" Margin="0,8,0,0"/>
+                    </StackPanel>
+                  </ScrollViewer>
+                </Border>
+              </Grid>
+            </TabItem>
+            <TabItem AutomationProperties.Name="Variables">
+              <TabItem.Header><StackPanel Orientation="Horizontal"><ui:FluentIcon Data="{StaticResource Fi.braces_variable_20_regular}" Size="14" Margin="0,0,6,0" VerticalAlignment="Center" Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=TabItem}}"/><TextBlock Text="Variables" VerticalAlignment="Center"/></StackPanel></TabItem.Header>
+              <DockPanel Margin="10,8,10,10">
+                <TextBlock DockPanel.Dock="Top" Text="Use {{name}} inside a step value or URL. One name=value per line. Values stay in memory for this session." TextWrapping="Wrap" FontSize="11" Foreground="{StaticResource Muted}" Margin="0,0,0,8"/>
+                <TextBlock DockPanel.Dock="Bottom" Text="Passwords and other protected inputs are recorded as variable names; missing values are requested privately before replay. Extract text: set a selector and enter the destination variable name in Value, then use {{that_name}} later." TextWrapping="Wrap" FontSize="11" Foreground="{StaticResource Muted}" Margin="0,8,0,0"/>
+                <TextBox x:Name="VariablesBox" AcceptsReturn="True" TextWrapping="Wrap" VerticalContentAlignment="Top" VerticalScrollBarVisibility="Auto" FontFamily="Consolas" FontSize="12" ToolTip="Example: customer_name=Alex Morgan"/>
+              </DockPanel>
+            </TabItem>
+            <TabItem x:Name="NetworkTab" AutomationProperties.Name="Network and console">
+              <TabItem.Header><StackPanel Orientation="Horizontal"><Grid Margin="0,0,6,0" VerticalAlignment="Center"><ui:FluentIcon Data="{StaticResource Fi.pulse_20_regular}" Size="14" Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=TabItem}}"/><Border x:Name="NetworkIssuePill" Visibility="Collapsed" Width="7" Height="7" CornerRadius="3.5" Background="{StaticResource Error}" HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,-3,-3,0"/></Grid><TextBlock Text="Network" VerticalAlignment="Center"/></StackPanel></TabItem.Header>
+              <DockPanel Margin="8,6,8,8">
+                <DockPanel DockPanel.Dock="Top" Margin="0,0,0,6">
+                  <Border DockPanel.Dock="Left" Style="{StaticResource SegmentTrack}">
+                    <StackPanel Orientation="Horizontal">
+                      <RadioButton x:Name="NetworkViewRequests" Style="{StaticResource Segment}" Content="Requests" IsChecked="True" Checked="NetworkView_Changed" AutomationProperties.Name="Show requests"/>
+                      <RadioButton x:Name="NetworkViewConsole" Style="{StaticResource Segment}" Content="Page errors" Checked="NetworkView_Changed" AutomationProperties.Name="Show page errors and browser messages"/>
+                      <RadioButton x:Name="NetworkViewTimeline" Style="{StaticResource Segment}" Content="Timeline" Checked="NetworkView_Changed" AutomationProperties.Name="Show the execution timeline: steps, navigations, requests and page errors in order"/>
+                    </StackPanel>
+                  </Border>
+                  <Button x:Name="NetworkExportButton" DockPanel.Dock="Right" Style="{StaticResource Tool}" Click="NetworkExport_Click" Margin="2,0,0,0" HorizontalAlignment="Right" ToolTip="Export: save the timeline, or the requests as a HAR file (redacted: no headers, cookies or bodies)" AutomationProperties.Name="Export the timeline or the requests"><ui:FluentIcon Data="{StaticResource Fi.arrow_export_ltr_20_regular}" Size="14"/></Button>
+                  <Button DockPanel.Dock="Right" Style="{StaticResource Tool}" Click="NetworkClear_Click" Margin="4,0,0,0" HorizontalAlignment="Right" ToolTip="Clear what is shown (the browser is not affected)" AutomationProperties.Name="Clear what is shown"><ui:FluentIcon Data="{StaticResource Fi.broom_20_regular}" Size="14"/></Button>
+                </DockPanel>
+                <WrapPanel DockPanel.Dock="Top" Margin="0,0,0,6">
+                  <ToggleButton x:Name="NetworkIssuesOnly" Style="{StaticResource Switch}" Checked="NetworkFilter_Changed" Unchecked="NetworkFilter_Changed" AutomationProperties.Name="Problems only" ToolTip="Show only failed requests, error statuses and page errors"/>
+                  <TextBlock Text="Problems only" Style="{StaticResource CaptionText}" VerticalAlignment="Center" Margin="6,0,16,0"/>
+                  <ToggleButton x:Name="NetworkPaused" Style="{StaticResource Switch}" Checked="NetworkFilter_Changed" Unchecked="NetworkFilter_Changed" AutomationProperties.Name="Pause the list" ToolTip="Freeze this list (observation continues)"/>
+                  <TextBlock Text="Pause list" Style="{StaticResource CaptionText}" VerticalAlignment="Center" Margin="6,0,0,0"/>
+                </WrapPanel>
+                <TextBox x:Name="NetworkSearch" DockPanel.Dock="Top" Margin="0,0,0,6" TextChanged="NetworkFilter_Changed" AutomationProperties.Name="Filter by address, status, step or text" ToolTip="Filter by address, method, status, step or text"/>
+                <TextBlock x:Name="NetworkCapabilities" DockPanel.Dock="Bottom" Style="{StaticResource CaptionText}" TextWrapping="Wrap" Margin="0,6,0,0"/>
+                <Border DockPanel.Dock="Bottom" Style="{StaticResource Inset}" Margin="0,6,0,0" MaxHeight="200">
+                  <DockPanel>
+                    <Button x:Name="NetworkPreviewButton" DockPanel.Dock="Bottom" Style="{StaticResource Tool}" HorizontalAlignment="Left" Click="NetworkPreview_Click" Visibility="Collapsed" Margin="4"><StackPanel Orientation="Horizontal"><ui:FluentIcon Data="{StaticResource Fi.eye_20_regular}" Size="13" Margin="0,0,6,0"/><TextBlock Text="Show response preview (redacted)"/></StackPanel></Button>
+                    <TextBox x:Name="NetworkDetail" IsReadOnly="True" TextWrapping="Wrap" BorderThickness="0" Background="Transparent" VerticalScrollBarVisibility="Auto" FontFamily="{StaticResource Font.Mono}" FontSize="11" Text="Select a request or message to see its details." AutomationProperties.Name="Details"/>
+                  </DockPanel>
+                </Border>
+                <ListBox x:Name="NetworkList" ItemContainerStyle="{StaticResource CompactItem}" BorderThickness="0" Background="Transparent" SelectionChanged="NetworkList_SelectionChanged"
+                         VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.VirtualizationMode="Recycling" ScrollViewer.HorizontalScrollBarVisibility="Disabled" AutomationProperties.Name="Observed requests and messages">
+                  <ListBox.ItemTemplate>
+                    <DataTemplate>
+                      <DockPanel Margin="2,3">
+                        <Border DockPanel.Dock="Left" MinWidth="44" Padding="5,1" Margin="0,0,8,0" CornerRadius="4" VerticalAlignment="Top" Background="{Binding BadgeBackground}"><TextBlock Text="{Binding Badge}" FontSize="11" FontWeight="SemiBold" HorizontalAlignment="Center" Foreground="{Binding BadgeForeground}"/></Border>
+                        <StackPanel>
+                          <TextBlock Text="{Binding Title}" FontFamily="{StaticResource Font.Mono}" FontSize="11.5" TextTrimming="CharacterEllipsis" Foreground="{StaticResource Text}"/>
+                          <TextBlock Text="{Binding Subtitle}" Style="{StaticResource CaptionText}" TextTrimming="CharacterEllipsis"/>
+                        </StackPanel>
+                      </DockPanel>
+                    </DataTemplate>
+                  </ListBox.ItemTemplate>
+                </ListBox>
+              </DockPanel>
+            </TabItem>
+            <TabItem x:Name="LogTab" AutomationProperties.Name="Run log">
+              <TabItem.Header><StackPanel Orientation="Horizontal"><ui:FluentIcon Data="{StaticResource Fi.document_text_20_regular}" Size="14" Margin="0,0,6,0" VerticalAlignment="Center" Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=TabItem}}"/><TextBlock Text="Run log" VerticalAlignment="Center"/></StackPanel></TabItem.Header>
+              <DockPanel>
+                <Button DockPanel.Dock="Top" Style="{StaticResource Tool}" Click="ClearLog_Click" HorizontalAlignment="Right" Margin="0,3,4,0"><StackPanel Orientation="Horizontal"><ui:FluentIcon Data="{StaticResource Fi.broom_20_regular}" Size="13" Margin="0,0,6,0"/><TextBlock Text="Clear"/></StackPanel></Button>
+                <RichTextBox x:Name="LogBox" IsReadOnly="True" IsDocumentEnabled="False" FontFamily="Cascadia Mono, Consolas" FontSize="11.5" Foreground="{StaticResource Text}" Background="Transparent" BorderThickness="0" Padding="6,2" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" IsUndoEnabled="False" AutoWordSelection="False"><RichTextBox.Template><ControlTemplate TargetType="RichTextBox"><ScrollViewer x:Name="PART_ContentHost" Padding="{TemplateBinding Padding}" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Focusable="False"/></ControlTemplate></RichTextBox.Template><FlowDocument PagePadding="0" LineHeight="17"/></RichTextBox>
+              </DockPanel>
+            </TabItem>
+          </TabControl>
+        </DockPanel>
+      </Border>
+    </Grid>
+
+    <!-- Status bar -->
+    <Border Grid.Row="2" Background="{StaticResource Chrome}" BorderBrush="{StaticResource Line}" BorderThickness="0,1,0,0" Padding="10,0">
+      <DockPanel>
+        <StackPanel Orientation="Horizontal" DockPanel.Dock="Left" Margin="0,0,14,0">
+          <ui:FluentIcon x:Name="StateIcon" Data="{StaticResource Fi.checkmark_circle_20_filled}" Size="14" Foreground="{StaticResource Success}" Margin="0,0,6,0"/>
+          <!-- While a workflow runs: an animated ring spinner (a faint track and a rounded green arc) instead of the play icon. -->
+          <Grid x:Name="RunSpinner" Width="14" Height="14" Margin="0,0,6,0" VerticalAlignment="Center" Visibility="Collapsed" RenderTransformOrigin=".5,.5" AutomationProperties.Name="Running">
+            <Grid.RenderTransform><RotateTransform x:Name="RunSpinnerAngle"/></Grid.RenderTransform>
+            <Ellipse Margin="1" Stroke="#3355D98A" StrokeThickness="2"/>
+            <Path Stroke="#55D98A" StrokeThickness="2" StrokeStartLineCap="Round" StrokeEndLineCap="Round" Data="M7,1 A6,6 0 0 1 12.196,10"/>
+          </Grid>
+          <TextBlock x:Name="StateBadge" Text="Ready" Style="{StaticResource Status}" Foreground="{StaticResource Text}"/>
+        </StackPanel>
+        <!-- Each status icon follows its text's visibility and colour, so code that updates the text keeps both in step. -->
+        <StackPanel x:Name="NetworkStatusPanel" Orientation="Horizontal" DockPanel.Dock="Right" Margin="14,0,0,0" Background="Transparent" Visibility="{Binding Visibility, ElementName=NetworkStatus}">
+          <ui:FluentIcon Data="{StaticResource Fi.shield_lock_20_regular}" Size="13" Margin="0,0,5,0" Foreground="{Binding Foreground, ElementName=NetworkStatus}"/>
+          <TextBlock x:Name="NetworkStatus" Visibility="Collapsed" Text="Browser VPN off" Style="{StaticResource Status}"/>
+        </StackPanel>
+        <!-- Automation engine update state, beside the IP. Green: up to date. Yellow: update available. Click for details. -->
+        <StackPanel Orientation="Horizontal" DockPanel.Dock="Right" Margin="14,0,0,0" Visibility="{Binding Visibility, ElementName=EngineStatus}">
+          <ui:FluentIcon x:Name="EngineStatusIcon" Data="{StaticResource Fi.arrow_sync_20_regular}" Size="13" Margin="0,0,5,0" Foreground="{Binding Foreground, ElementName=EngineStatus}"/>
+          <TextBlock x:Name="EngineStatus" Visibility="Collapsed" Text="Engine · checking" Style="{StaticResource Status}" Cursor="Hand" MouseLeftButtonUp="EngineStatus_Click" ToolTip="Automation engine update status. Click for details."/>
+        </StackPanel>
+        <StackPanel x:Name="IpStatusPanel" Orientation="Horizontal" DockPanel.Dock="Right" Margin="14,0,0,0" Background="Transparent" Visibility="{Binding Visibility, ElementName=IpStatus}">
+          <ui:FluentIcon x:Name="IpStatusIcon" Data="{StaticResource Fi.globe_20_regular}" Size="13" Margin="0,0,5,0" Foreground="{Binding Foreground, ElementName=IpStatus}"/>
+          <TextBlock x:Name="IpStatus" Text="—" Style="{StaticResource Status}" Cursor="Hand" MouseLeftButtonUp="IpStatus_Click" ToolTip="Public IP and location websites see for this browser. Click to check again; right-click to turn the VPN on, off or rotate it."/>
+        </StackPanel>
+        <StackPanel Orientation="Horizontal" DockPanel.Dock="Right" Margin="14,0,0,0" Visibility="{Binding Visibility, ElementName=RunConnectionStatus}">
+          <ui:FluentIcon Data="{StaticResource Fi.shield_20_regular}" Size="13" Margin="0,0,5,0" Foreground="{Binding Foreground, ElementName=RunConnectionStatus}"/>
+          <TextBlock x:Name="RunConnectionStatus" Visibility="Collapsed" Text="Runs" Style="{StaticResource Status}" Cursor="Hand" MouseLeftButtonUp="RunConnectionStatus_Click" ToolTip="Connection used for workflow runs. Click to change."/>
+        </StackPanel>
+        <StackPanel Orientation="Horizontal" DockPanel.Dock="Right" Margin="14,0,0,0" Visibility="{Binding Visibility, ElementName=ScheduleStatus}">
+          <ui:FluentIcon Data="{StaticResource Fi.calendar_clock_20_regular}" Size="13" Margin="0,0,5,0" Foreground="{Binding Foreground, ElementName=ScheduleStatus}"/>
+          <TextBlock x:Name="ScheduleStatus" Text="No schedule" Style="{StaticResource Status}" MaxWidth="300" Cursor="Hand" MouseLeftButtonUp="ScheduleStatus_Click" ToolTip="Click to schedule workflows."/>
+        </StackPanel>
+        <TextBlock x:Name="BrowserHint" Visibility="Collapsed" DockPanel.Dock="Left" Text="Record your actions, or inspect an element to build a step." Style="{StaticResource Status}" Foreground="{StaticResource AccentText}" MaxWidth="460" Margin="0,0,14,0" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"/>
+        <StackPanel x:Name="UserAgentPanel" Orientation="Horizontal" DockPanel.Dock="Right" Margin="14,0,0,0" Background="Transparent" Visibility="{Binding Visibility, ElementName=ActiveUserAgentStatus}">
+          <ui:FluentIcon Data="{StaticResource Fi.detective_20_filled}" Size="14" Margin="0,0,5,0" Foreground="{Binding Foreground, ElementName=ActiveUserAgentStatus}"/>
+          <TextBlock x:Name="ActiveUserAgentStatus" Text="" Style="{StaticResource Status}"/>
+        </StackPanel>
+        <TextBlock x:Name="BrowserStateText" DockPanel.Dock="Right" Margin="14,0,0,0" Text="Browser stopped" Style="{StaticResource Status}" ToolTip="The Studio browser runs only while a page or an operation needs it."/>
+        <TextBlock x:Name="StatusText" Text="" Style="{StaticResource Status}" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"/>
+      </DockPanel>
+    </Border>
+  </Grid>
+</Window>

@@ -1,0 +1,22 @@
+{
+  "version": 1,
+  "id": "98e64365731944e9ac9a1729c2b6cbcb",
+  "name": "Explorer onboarding",
+  "startUrl": "https://practice.autoweaver.local/index.html",
+  "updatedAt": "2026-11-05T10:00:00Z",
+  "steps": [
+    { "id": "9e09bc4a71cb4ce496b1b33b89adcafd", "kind": "navigate", "label": "Open the practice playground", "url": "https://practice.autoweaver.local/index.html", "delayMs": 300, "timeoutMs": 10000 },
+    { "id": "43cb88210f224c70bf64379c3edfa254", "kind": "fill", "label": "Enter the explorer name", "selector": "#name", "value": "Alex Morgan", "url": "https://practice.autoweaver.local/index.html", "delayMs": 350, "timeoutMs": 10000 },
+    { "id": "63215bd9f30a40cdb0cba73df564b5c5", "kind": "fill", "label": "Enter an example email", "selector": "#email", "value": "alex@example.com", "url": "https://practice.autoweaver.local/index.html", "delayMs": 350, "timeoutMs": 10000 },
+    { "id": "1d1726b06220453eb1e3c026f72b902c", "kind": "select", "label": "Choose Saturn as the destination", "selector": "#role", "value": "saturn", "url": "https://practice.autoweaver.local/index.html", "delayMs": 400, "timeoutMs": 10000 },
+    { "id": "1e830cfde88748d688572aa525679b3c", "kind": "check", "label": "Enable imaginary mission updates", "selector": "#newsletter", "url": "https://practice.autoweaver.local/index.html", "delayMs": 350, "timeoutMs": 10000 },
+    { "id": "13b70b7524694cfc907f02635a9c8bbb", "kind": "click", "label": "Create the explorer profile", "selector": "#submit", "url": "https://practice.autoweaver.local/index.html", "delayMs": 450, "timeoutMs": 10000 },
+    { "id": "583b8d81c8b641fbbbd3958c63a37a0c", "kind": "assertText", "label": "Check that the profile was created", "selector": "#success-title", "value": "Profile created.", "url": "https://practice.autoweaver.local/index.html", "delayMs": 300, "timeoutMs": 10000 },
+    { "id": "f5ac986f827e4693a762086b08f9473f", "kind": "click", "label": "Reveal the hidden details", "selector": "#details-toggle", "url": "https://practice.autoweaver.local/index.html", "delayMs": 350, "timeoutMs": 10000 },
+    { "id": "caed04b98eb44d70ae2992cacfe229ae", "kind": "waitFor", "label": "Wait for details to be visible", "selector": "#details", "url": "https://practice.autoweaver.local/index.html", "delayMs": 300, "timeoutMs": 10000 },
+    { "id": "493d89d0a1c7439d8f735d0ab5c8f958", "kind": "assertText", "label": "Verify the revealed message", "selector": "#details", "value": "You found it.", "url": "https://practice.autoweaver.local/index.html", "delayMs": 300, "timeoutMs": 10000 },
+    { "id": "433f40bccf714ed9a1df8a40c3d2c68a", "kind": "click", "label": "Prepare the launch signal", "selector": "#delayed-button", "url": "https://practice.autoweaver.local/index.html", "delayMs": 400, "timeoutMs": 10000 },
+    { "id": "46fda1e5e6d6439e82532288e9548f4b", "kind": "waitText", "label": "Wait for the launch signal", "selector": "#launch-signal", "value": "Launch signal ready", "url": "https://practice.autoweaver.local/index.html", "delayMs": 300, "timeoutMs": 10000 },
+    { "id": "d9dcaf3c594c41d0a73c1bbd48811858", "kind": "screenshot", "label": "Save a screenshot of the finished mission", "value": "explorer-onboarding", "url": "https://practice.autoweaver.local/index.html", "delayMs": 500, "timeoutMs": 10000 }
+  ]
+}

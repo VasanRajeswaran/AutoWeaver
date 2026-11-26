@@ -1,0 +1,557 @@
+using System.IO;
+using System.Windows;
+using System.Windows.Automation;
+using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
+using System.Windows.Input;
+using System.Windows.Media;
+using AutoWeaver.Models;
+using AutoWeaver.Services;
+
+namespace AutoWeaver;
+
+/// <summary>
+/// Studio tools: the address bar's "Paste and go", the steps editor's Step tools menu (Auto Group Steps by Page,
+/// Clean Up Steps…), the "Auto-group recorded steps by page" setting, and renaming a group in place (double-click its
+/// header, or F2).
+/// </summary>
+public partial class MainWindow
+{
+    private StepPageGrouping.Result? _autoGroupUndo;
+    private Workflow? _autoGroupUndoWorkflow;
+    private WorkflowCleanup.Snapshot? _cleanupUndo;
+    private Workflow? _cleanupUndoWorkflow;
+    // Each undo is forgotten at the first later edit of the steps or groups (see EditWatch).
+    private EditWatch? _autoGroupWatch, _cleanupWatch;
+    private readonly HashSet<string> _recordedThisSession = new(StringComparer.Ordinal);
+    // Page grouping (0.20.6): this recording's steps in the order they were recorded (record-time page tracking), and the
+    // steps a recording into a running workflow made, grouped by page once the run has ended (setting on).
+    private readonly List<WorkflowStep> _recordedSession = new();
+    private readonly HashSet<string> _pendingAutoGroup = new(StringComparer.Ordinal);
+    private bool _toolsWasRecording, _trackQueued;
+    /// <summary>Checks only: replaces the Clean Up Steps dialog (given the suggestions, returns the ticked ones, or null to cancel).</summary>
+    internal Func<IReadOnlyList<CleanupSuggestion>, IReadOnlyList<CleanupSuggestion>?>? CleanupChooserForChecks { get; set; }
+    /// <summary>Checks only: the clipboard text, instead of the real clipboard.</summary>
+    internal Func<string?>? ClipboardForChecks { get; set; }
+
+    private void InitializeStudioTools()
+    {
+        AddressBox.ContextMenu = new ContextMenu();
+        AddressBox.ContextMenuOpening += (_, _) => FillAddressMenu(AddressBox.ContextMenu);
+        _engine.StepRecorded += step => { RekeyRecorded(step); _recordedThisSession.Add(step.Id); _recordedSession.Add(step); QueuePageTracking(); };
+        StepsList.AddHandler(PreviewMouseLeftButtonDownEvent, new MouseButtonEventHandler(GroupHeader_PreviewMouseDown), true);
+        // A group rename ends wherever the person clicks next (0.20.1): anywhere else in the window (empty space,
+        // toolbars, panels that never take focus) and in the web page, which is another window, so WPF never reports
+        // that its text box lost focus. Clicking away saves the name, like renaming a file in Explorer.
+        AddHandler(PreviewMouseDownEvent, new MouseButtonEventHandler(RenameClickAway), true);
+        SourceInitialized += (_, _) => System.Windows.Interop.HwndSource.FromHwnd(new System.Windows.Interop.WindowInteropHelper(this).Handle)?.AddHook(RenameFocusHook);
+        // The steps toolbar gained the Step tools button: when the side panel is too narrow for every button, "Add step"
+        // shows only its icon (with a tooltip and the same accessible name) instead of covering "Move up".
+        AutomationProperties.SetName(AddButton, "Add step");
+        if (AddButton.Parent is DockPanel toolbar && toolbar.Children.OfType<StackPanel>().FirstOrDefault() is { } tools
+            && (AddButton.Content as Panel)?.Children.OfType<TextBlock>().FirstOrDefault() is { } addLabel)
+        {
+            void Fit()
+            {
+                tools.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+                var labelWidth = addLabel.Visibility == Visibility.Visible ? 0 : MeasureText(addLabel);
+                AddButton.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+                var compact = toolbar.ActualWidth > 0 && AddButton.DesiredSize.Width + labelWidth + tools.DesiredSize.Width + 4 > toolbar.ActualWidth;
+                addLabel.Visibility = compact ? Visibility.Collapsed : Visibility.Visible;
+                AddButton.ToolTip = compact ? "Add step" : null;
+            }
+            toolbar.SizeChanged += (_, _) => Fit();
+        }
+        StepsList.PreviewKeyDown += (_, e) =>
+        {
+            if (e.Key != Key.F2 || Keyboard.Modifiers != ModifierKeys.None || e.OriginalSource is TextBox) return;
+            if (Selected is { GroupId.Length: > 0 } step) { BeginGroupRename(step); e.Handled = true; }
+        };
+    }
+
+    /// <summary>Called from UpdateControls: the setting's tick, and auto grouping when a recording has just finished.</summary>
+    private void SyncStudioTools(bool recording)
+    {
+        AutoGroupMenuItem.IsChecked = _browserSettings?.AutoGroupStepsByPage == true;
+        if (!ReferenceEquals(_autoGroupUndoWorkflow, _workflow)) ForgetAutoGroupUndo();
+        if (!ReferenceEquals(_cleanupUndoWorkflow, _workflow)) ForgetCleanupUndo();
+        WatchGrouping();
+        if (_toolsWasRecording && !recording)
+        {
+            // The recording's pages are final now; recorded steps placed next to a group on their page join it, in a
+            // checked change (a recording inserted while a run was paused included).
+            StepPageGrouping.Track(_workflow.Steps, _recordedSession);
+            JoinRecordedSteps(_recordedSession.Where(_workflow.Steps.Contains).ToList());
+            if (_browserSettings?.AutoGroupStepsByPage == true) foreach (var id in _recordedThisSession) _pendingAutoGroup.Add(id);
+            _recordedThisSession.Clear(); _recordedSession.Clear();
+        }
+        // Auto grouping waits until the workflow can be edited (a recording inserted into a run is grouped when it ends).
+        if (_pendingAutoGroup.Count > 0 && Editable && !recording)
+        {
+            var recorded = _pendingAutoGroup.ToHashSet(StringComparer.Ordinal);
+            _pendingAutoGroup.Clear();
+            if (_workflow.Steps.Any(s => recorded.Contains(s.Id))) AutoGroupByPage(step => recorded.Contains(step.Id), " (after recording)");
+        }
+        _toolsWasRecording = recording;
+    }
+
+    /// <summary>Record-time page tracking (StepPageGrouping.Track) once the recorded step is in the list; coalesced.</summary>
+    private void QueuePageTracking()
+    {
+        if (_trackQueued) return;
+        _trackQueued = true;
+        Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Background, new Action(() =>
+        {
+            _trackQueued = false;
+            if (_closing || _recordedSession.Count == 0) return;
+            StepPageGrouping.Track(_workflow.Steps, _recordedSession);
+        }));
+    }
+
+    /// <summary>Recorded steps join the display group of their page next to them (StepGrouping.AfterStepsInserted), checked.</summary>
+    private void JoinRecordedSteps(IReadOnlyList<WorkflowStep> recorded)
+    {
+        if (recorded.Count == 0 || _workflow.Groups.Count == 0) return;
+        var change = StepGrouping.Begin(_workflow, GroupChangeKind.Insert, recorded);
+        var joined = StepGrouping.AfterStepsInserted(_workflow, recorded);
+        if (CommitGroups(change) && joined.Count > 0)
+        {
+            _dirty = true;
+            var names = joined.Select(s => _workflow.Groups.FirstOrDefault(g => g.Id == s.GroupId)?.Name).OfType<string>().Distinct();
+            Log($"{joined.Count} recorded step(s) joined the group of their page: {string.Join(", ", names)}. Other groups were not changed.");
+        }
+    }
+
+    // ---------------------------------------------------------------- address bar: Paste and go
+
+    internal void FillAddressMenu(ContextMenu menu)
+    {
+        menu.Items.Clear();
+        MenuItem Command(RoutedUICommand command, string header, string icon)
+        {
+            var item = new MenuItem { Command = command, CommandTarget = AddressBox, Header = header };
+            MenuIcon.SetName(item, icon);
+            return item;
+        }
+        menu.Items.Add(Command(ApplicationCommands.Undo, "_Undo", "arrow_previous_20_regular"));
+        menu.Items.Add(new Separator());
+        menu.Items.Add(Command(ApplicationCommands.Cut, "Cu_t", "copy_20_regular"));
+        menu.Items.Add(Command(ApplicationCommands.Copy, "_Copy", "copy_20_regular"));
+        menu.Items.Add(Command(ApplicationCommands.Paste, "_Paste", "clipboard_text_ltr_20_regular"));
+        var clipboard = ReadClipboardText();
+        if (!string.IsNullOrWhiteSpace(clipboard))
+        {
+            var target = AddressInput.PasteTarget(clipboard);
+            var header = target?.IsSearch == true ? "Paste and _search" : "Paste and _go";
+            var go = new MenuItem { Header = header, IsEnabled = target != null && !_running, InputGestureText = "" };
+            MenuIcon.SetName(go, target?.IsSearch == true ? "globe_20_regular" : "arrow_right_20_regular");
+            AutomationProperties.SetName(go, header.Replace("_", ""));
+            go.ToolTip = target == null ? "The copied text cannot be opened from the address bar (only web addresses and searches are)."
+                : _running ? "Stop the run first." : target.IsSearch ? "Search Google for the copied text." : "Open " + target.Url;
+            ToolTipService.SetShowOnDisabled(go, true);
+            AutomationProperties.SetHelpText(go, go.ToolTip.ToString()!);
+            go.Click += async (_, _) => await PasteAndGoAsync(clipboard);
+            menu.Items.Add(go);
+        }
+        menu.Items.Add(new Separator());
+        menu.Items.Add(Command(ApplicationCommands.SelectAll, "Select _all", "checkmark_20_regular"));
+    }
+
+    private string? ReadClipboardText()
+    {
+        if (ClipboardForChecks != null) return ClipboardForChecks();
+        try { return Clipboard.ContainsText() ? Clipboard.GetText() : null; }
+        catch (System.Runtime.InteropServices.ExternalException) { return null; }   // another app holds the clipboard
+    }
+
+    /// <summary>Opens the clipboard text the way the address bar opens typed text, but only an http/https address or a search.</summary>
+    internal async Task PasteAndGoAsync(string? clipboard)
+    {
+        if (_running || AddressInput.PasteTarget(clipboard) is not { } target) { Log("The copied text cannot be opened from the address bar."); return; }
+        AddressBox.Text = target.Url;
+        await NavigateFromAddress();
+    }
+
+    // ---------------------------------------------------------------- the setting
+
+    private void AutoGroupSetting_Click(object sender, RoutedEventArgs e)
+    {
+        if (_browserSettings == null) { AutoGroupMenuItem.IsChecked = false; return; }
+        _browserSettings.AutoGroupStepsByPage = AutoGroupMenuItem.IsChecked;
+        try { _browserSettingsStore.Save(_browserSettings); }
+        catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException) { Log("The setting could not be saved: " + ex.Message); }
+        Log(_browserSettings.AutoGroupStepsByPage
+            ? "Auto-group recorded steps by page is on: when you finish recording, the new steps are grouped by page (Page 1, Page 2, …). Existing groups are never changed."
+            : "Auto-group recorded steps by page is off. Step tools › Auto Group Steps by Page still groups on demand.");
+    }
+
+    // ---------------------------------------------------------------- Step tools menu
+
+    private void StepTools_Click(object sender, RoutedEventArgs e)
+    {
+        var menu = BuildStepToolsMenu();
+        menu.PlacementTarget = StepToolsButton;
+        menu.Placement = PlacementMode.Bottom;
+        StepToolsButton.ContextMenu = menu;
+        menu.IsOpen = true;
+    }
+
+    /// <summary>Why a step tool cannot be used now, or null when it can.</summary>
+    private string? StepToolBlocked()
+    {
+        if (_running || _engine.IsRecording || _debugSession) return "Finish recording or stop the run first.";
+        if (!_ready) return "The Studio is still starting.";
+        if (_workflow.Steps.Count == 0) return "There are no steps yet. Record or add steps first.";
+        return null;
+    }
+
+    internal ContextMenu BuildStepToolsMenu()
+    {
+        var menu = new ContextMenu();
+        MenuItem Item(string header, string icon, string tip, Action click, string? blocked)
+        {
+            var item = new MenuItem { Header = header, IsEnabled = blocked == null, ToolTip = blocked ?? tip };
+            MenuIcon.SetName(item, icon);
+            ToolTipService.SetShowOnDisabled(item, true);
+            AutomationProperties.SetName(item, header.Replace("_", "").TrimEnd('…'));
+            AutomationProperties.SetHelpText(item, blocked ?? tip);
+            item.Click += (_, _) => click();
+            return item;
+        }
+        var blocked = StepToolBlocked();
+        var groupBlocked = blocked ?? (_workflow.Steps.All(s => s.GroupId.Length > 0)
+            ? "Every step is already in a group. Auto grouping only groups ungrouped steps; existing groups are never changed." : null);
+        menu.Items.Add(Item("Auto _Group Steps By Page", "tabs_20_regular",
+            "Put the ungrouped steps in groups by page: Page 1, Page 2, … each with its own colour. Existing groups are not changed. Double-click a group's header to rename it.",
+            () => AutoGroupByPage(null, ""), groupBlocked));
+        if (_autoGroupUndo != null && ReferenceEquals(_autoGroupUndoWorkflow, _workflow))
+            menu.Items.Add(Item("_Undo Auto-Grouping", "arrow_previous_20_regular", "Remove the page groups the last auto grouping created. The steps stay where they are.", UndoAutoGroup, blocked));
+        menu.Items.Add(new Separator());
+        menu.Items.Add(Item("_Clean Up Steps", "broom_20_regular",
+            "Find recorded steps that do not affect the workflow (extra scrolls, a click into a field with nothing typed, exact repeats …) and choose which to remove. Nothing changes without your confirmation.",
+            () => _ = CleanUpStepsAsync(), blocked));
+        if (_cleanupUndo != null && ReferenceEquals(_cleanupUndoWorkflow, _workflow))
+            menu.Items.Add(Item("Undo Clean-_Up", "arrow_previous_20_regular", $"Put back the {_cleanupUndo.Removed} step(s) the last clean-up removed, exactly where they were.", UndoCleanup, blocked));
+        return menu;
+    }
+
+    // ---------------------------------------------------------------- Auto Group Steps by Page
+
+    internal void AutoGroupByPage(Func<WorkflowStep, bool>? eligible, string trigger)
+    {
+        if (!CanEditGroups()) return;
+        var change = StepGrouping.Begin(_workflow, GroupChangeKind.AutoGroup);
+        var result = StepPageGrouping.Apply(_workflow, eligible);
+        if (result.StepsGrouped == 0) { Log("Auto grouping" + trigger + ": there are no ungrouped steps to group. Existing groups are never changed."); return; }
+        if (!CommitGroups(change)) return;
+        foreach (var group in result.Created) ObserveGroup(group);
+        ForgetAutoGroupUndo();
+        _autoGroupUndo = result; _autoGroupUndoWorkflow = _workflow;
+        _autoGroupWatch = new EditWatch(_workflow, ForgetAutoGroupUndo);
+        _dirty = true;
+        RefreshGroups();
+        var names = string.Join(", ", result.Created.Select(g => g.Name));
+        var joined = result.Joined.Count == 0 ? "" : $" Steps on the page of an existing group joined it: {string.Join(", ", result.Joined.Select(g => g.Name))}.";
+        Log($"Auto grouping{trigger}: {result.StepsGrouped} step(s) put in {result.Created.Count} new page group(s){(names.Length > 0 ? ": " + names : "")}.{joined} Existing steps kept their groups. "
+            + "Double-click a group's header (or press F2) to rename it; Step tools › Undo auto-grouping removes these groups.");
+        if (result.Explanation.Count > 0) Log("Page changes found: " + string.Join("; ", result.Explanation.Take(40)) + (result.Explanation.Count > 40 ? $"; … {result.Explanation.Count - 40} more" : "") + ".");
+    }
+
+    internal void UndoAutoGroup()
+    {
+        if (_autoGroupUndo == null || !ReferenceEquals(_autoGroupUndoWorkflow, _workflow) || !CanEditGroups()) return;
+        var result = _autoGroupUndo;
+        ForgetAutoGroupUndo();
+        var change = StepGrouping.Begin(_workflow, GroupChangeKind.Undo, _workflow.Steps.Where(s => result.Members.ContainsKey(s.Id)));
+        var (removed, kept) = StepPageGrouping.Undo(_workflow, result);
+        if (!CommitGroups(change)) return;
+        _dirty = true;
+        RefreshGroups();
+        Log($"Auto grouping undone: {removed} page group(s) removed; the steps are unchanged and in the same order."
+            + (kept > 0 ? $" {kept} group(s) were kept because they are now called by a condition or hold other steps." : ""));
+    }
+
+    // ---------------------------------------------------------------- Clean Up Steps
+
+    internal async Task CleanUpStepsAsync()
+    {
+        if (StepToolBlocked() is { } blocked) { Log(blocked); return; }
+        var suggestions = WorkflowCleanup.Analyze(_workflow);
+        IReadOnlyList<CleanupSuggestion>? chosen;
+        if (CleanupChooserForChecks != null) chosen = CleanupChooserForChecks(suggestions);
+        else
+        {
+            var dialog = new CleanupWindow(_workflow, suggestions, step => { StepsList.SelectedItem = step; RevealStep(step); StepsList.ScrollIntoView(step); }) { Owner = this };
+            chosen = dialog.ShowDialog() == true ? dialog.Chosen : null;
+        }
+        await Task.CompletedTask;
+        if (suggestions.Count == 0) { Log("Clean up: no unnecessary steps found."); return; }
+        if (chosen == null || chosen.Count == 0) { Log("Clean up cancelled; nothing was changed."); return; }
+        if (StepToolBlocked() is { } late) { Log(late); return; }
+        ForgetCleanupUndo();
+        var snapshot = WorkflowCleanup.Apply(_workflow, chosen);
+        _cleanupUndo = snapshot; _cleanupUndoWorkflow = _workflow;
+        _dirty = true;   // saved only when the user saves, as usual
+        PruneNests(); RefreshNests(); RefreshGroups(); UpdateCounts();
+        _cleanupWatch = new EditWatch(_workflow, ForgetCleanupUndo);
+        var message = $"Removed {snapshot.Removed} step{(snapshot.Removed == 1 ? "" : "s")}.";
+        Log("Clean up: " + message + " Step tools › Undo clean-up puts them back until you change the step list. The workflow is saved when you save it.");
+        StatusText.Text = message;
+    }
+
+    private void ForgetCleanupUndo()
+    {
+        _cleanupWatch?.Dispose(); _cleanupWatch = null;
+        _cleanupUndo = null; _cleanupUndoWorkflow = null;
+    }
+
+    private void ForgetAutoGroupUndo()
+    {
+        _autoGroupWatch?.Dispose(); _autoGroupWatch = null;
+        _autoGroupUndo = null; _autoGroupUndoWorkflow = null;
+    }
+
+    /// <summary>
+    /// A recorded step's page outline holds plain hashes from the page script; they are re-keyed with this installation's
+    /// secret before the step is kept (PageOutlineKey). If that fails, the outline is dropped: never stored unkeyed.
+    /// </summary>
+    private static void RekeyRecorded(WorkflowStep step)
+    {
+        if (step.Fingerprint is not { } fingerprint) return;
+        try { PageOutlineKey.Rekey(fingerprint, PageOutlineKey.Load()); }
+        catch (Exception ex) when (ex is System.Security.Cryptography.CryptographicException or IOException or UnauthorizedAccessException or PlatformNotSupportedException)
+        { step.Fingerprint = null; }
+    }
+
+    internal void UndoCleanup()
+    {
+        if (_cleanupUndo is not { } snapshot || !ReferenceEquals(_cleanupUndoWorkflow, _workflow) || StepToolBlocked() != null) return;
+        ForgetCleanupUndo();
+        WorkflowCleanup.Undo(_workflow, snapshot);
+        _dirty = true;
+        PruneNests(); RefreshNests(); RefreshGroups(); UpdateCounts();
+        Log($"Clean up undone: {snapshot.Removed} step(s) are back where they were.");
+        StatusText.Text = "";
+    }
+
+    // ---------------------------------------------------------------- rename a group in place
+
+    private void GroupHeader_PreviewMouseDown(object sender, MouseButtonEventArgs e)
+    {
+        if (e.ClickCount != 2) return;
+        Button? header = null;
+        for (var node = NearestVisual(e.OriginalSource); node != null && node != StepsList; node = VisualTreeHelper.GetParent(node))
+            if (node is Button { Name: "GroupHeaderRow" } button) { header = button; break; }
+        if (header?.Tag is not WorkflowStep step) return;
+        e.Handled = true;
+        // The first click of the double-click folded or unfolded the group: put that back.
+        if (_workflow.Groups.FirstOrDefault(g => g.Id == step.GroupId) is { } group) group.Collapsed = !group.Collapsed;
+        BeginGroupRename(step, header);
+    }
+
+    /// <summary>Shows the name box over the header of <paramref name="step"/>'s group run. Enter saves, Escape cancels.</summary>
+    internal TextBox? BeginGroupRename(WorkflowStep step, Button? header = null)
+    {
+        if (!CanEditGroups()) return null;
+        var group = _workflow.Groups.FirstOrDefault(g => string.Equals(g.Id, step.GroupId, StringComparison.OrdinalIgnoreCase));
+        if (group == null) return null;
+        if (header == null)
+        {
+            var index = _workflow.Steps.IndexOf(step);
+            while (index > 0 && string.Equals(_workflow.Steps[index - 1].GroupId, step.GroupId, StringComparison.OrdinalIgnoreCase)) index--;
+            var first = _workflow.Steps[index];
+            StepsList.ScrollIntoView(first); StepsList.UpdateLayout();
+            if (StepsList.ItemContainerGenerator.ContainerFromItem(first) is not DependencyObject container) return null;
+            header = Descendants<Button>(container).FirstOrDefault(b => b.Name == "GroupHeaderRow");
+        }
+        if (header?.Parent is not Grid host || host.Children.OfType<TextBox>().FirstOrDefault(t => t.Name == "GroupRenameBox") is not { } box) return null;
+        box.Text = group.Name;
+        box.Tag = group;
+        box.ClearValue(Control.BorderBrushProperty);
+        box.ToolTip = "Enter saves, Escape cancels";
+        box.Visibility = Visibility.Visible;
+        box.KeyDown -= RenameBox_KeyDown; box.KeyDown += RenameBox_KeyDown;
+        box.LostKeyboardFocus -= RenameBox_LostFocus; box.LostKeyboardFocus += RenameBox_LostFocus;
+        box.Focus(); Keyboard.Focus(box); box.SelectAll();
+        _renameBox = box;
+        return box;
+    }
+
+    private TextBox? _renameBox;
+
+    /// <summary>A press anywhere outside the open name box saves the name; the press itself carries on as usual.</summary>
+    private void RenameClickAway(object sender, MouseButtonEventArgs e)
+    {
+        if (_renameBox is not { Visibility: Visibility.Visible } box) return;
+        var hit = NearestVisual(e.OriginalSource);
+        if (hit != null && (ReferenceEquals(hit, box) || (hit is Visual visual && box.IsAncestorOf(visual)))) return;
+        CommitGroupRename(box, keepOpenWhenInvalid: false);
+    }
+
+    /// <summary>The window lost keyboard focus to another window (the web page, another app): save the name.</summary>
+    private IntPtr RenameFocusHook(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
+    {
+        const int WM_KILLFOCUS = 0x0008;
+        if (msg == WM_KILLFOCUS && _renameBox is { Visibility: Visibility.Visible } box)
+            Dispatcher.BeginInvoke(() => { if (ReferenceEquals(_renameBox, box) && box.Visibility == Visibility.Visible) CommitGroupRename(box, keepOpenWhenInvalid: false); });
+        return IntPtr.Zero;
+    }
+
+    private void RenameBox_KeyDown(object sender, KeyEventArgs e)
+    {
+        if (sender is not TextBox box) return;
+        if (e.Key == Key.Enter) { e.Handled = true; CommitGroupRename(box, keepOpenWhenInvalid: true); }
+        else if (e.Key == Key.Escape) { e.Handled = true; EndGroupRename(box); Log("Group name unchanged."); }
+    }
+
+    private void RenameBox_LostFocus(object sender, KeyboardFocusChangedEventArgs e)
+    {
+        if (sender is TextBox { Visibility: Visibility.Visible } box) CommitGroupRename(box, keepOpenWhenInvalid: false);
+    }
+
+    /// <summary>Saves the typed name. An empty (or unprintable) name is refused: the box stays open with a message, or
+    /// (when focus moved away) the old name is kept.</summary>
+    internal bool CommitGroupRename(TextBox box, bool keepOpenWhenInvalid)
+    {
+        if (box.Tag is not StepGroup group) { EndGroupRename(box); return false; }
+        var name = StepPageGrouping.ValidGroupName(box.Text);
+        if (name == null)
+        {
+            if (keepOpenWhenInvalid)
+            {
+                box.BorderBrush = (Brush)FindResource("Error");
+                box.ToolTip = "Enter a name for the group (1–200 characters), or press Escape to keep the old name.";
+                AutomationProperties.SetHelpText(box, box.ToolTip.ToString()!);
+                Log("A group needs a name. Type one and press Enter, or press Escape to keep '" + group.Name + "'.");
+                return false;
+            }
+            EndGroupRename(box);
+            Log("The group name was empty, so '" + group.Name + "' was kept.");
+            return false;
+        }
+        EndGroupRename(box);
+        if (name == group.Name || !CanEditGroups()) return false;
+        var old = group.Name;
+        group.Name = name;   // ObserveGroup marks the workflow unsaved and refreshes the headers
+        Log($"Group '{old}' renamed to '{name}'.");
+        return true;
+    }
+
+    private void EndGroupRename(TextBox box)
+    {
+        box.LostKeyboardFocus -= RenameBox_LostFocus;
+        box.KeyDown -= RenameBox_KeyDown;
+        box.Visibility = Visibility.Collapsed;
+        box.Tag = null;
+        if (ReferenceEquals(_renameBox, box)) _renameBox = null;
+        if (box.IsKeyboardFocusWithin) StepsList.Focus();
+    }
+
+    /// <summary>The width a collapsed TextBlock (plus its margin) takes when shown.</summary>
+    private static double MeasureText(TextBlock text)
+    {
+        var copy = new TextBlock { Text = text.Text, FontSize = text.FontSize, FontFamily = text.FontFamily, FontWeight = text.FontWeight };
+        copy.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+        return copy.DesiredSize.Width + text.Margin.Left + text.Margin.Right;
+    }
+
+    private static IEnumerable<T> Descendants<T>(DependencyObject root) where T : DependencyObject
+    {
+        for (var i = 0; i < VisualTreeHelper.GetChildrenCount(root); i++)
+        {
+            var child = VisualTreeHelper.GetChild(root, i);
+            if (child is T match) yield return match;
+            foreach (var deeper in Descendants<T>(child)) yield return deeper;
+        }
+    }
+}
+
+/// <summary>"Clean up workflow": the suggestions, each with a tick box (High ticked, Medium not), before anything is removed.</summary>
+public sealed class CleanupWindow : Window
+{
+    private readonly List<(CheckBox Box, CleanupSuggestion Suggestion)> _rows = new();
+    private readonly Button _apply = new() { IsDefault = true };
+    public IReadOnlyList<CleanupSuggestion> Chosen => _rows.Where(r => r.Box.IsChecked == true).Select(r => r.Suggestion).ToList();
+
+    public CleanupWindow(Workflow workflow, IReadOnlyList<CleanupSuggestion> suggestions, Action<WorkflowStep> highlight)
+    {
+        var muted = (Brush)Application.Current.Resources["Muted"];
+        SetResourceReference(StyleProperty, typeof(Window));
+        Title = "AutoWeaver · Clean up workflow"; Width = 640; Height = suggestions.Count == 0 ? double.NaN : 560; MinHeight = 240;
+        SizeToContent = suggestions.Count == 0 ? SizeToContent.Height : SizeToContent.Manual;
+        WindowStartupLocation = WindowStartupLocation.CenterOwner; ShowInTaskbar = false;
+        var root = new DockPanel { Margin = new Thickness(24, 20, 24, 20) };
+        var top = new StackPanel();
+        top.Children.Add(new TextBlock { Text = "Clean up workflow", FontSize = 20, FontWeight = FontWeights.SemiBold });
+        top.Children.Add(new TextBlock
+        {
+            Text = suggestions.Count == 0 ? "No unnecessary steps found." :
+                "These recorded steps do not seem to affect the workflow. Ticked steps are removed when you choose Remove; the rest stay. Suggestions marked Check first are not ticked: look at them before removing. Select a row to see the step in the list.",
+            Foreground = suggestions.Count == 0 ? (Brush)Application.Current.Resources["Text"] : muted, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 6, 0, 12)
+        });
+        DockPanel.SetDock(top, Dock.Top); root.Children.Add(top);
+
+        var buttons = new DockPanel { Margin = new Thickness(0, 14, 0, 0) };
+        var right = new StackPanel { Orientation = Orientation.Horizontal };
+        var cancel = new Button { Content = suggestions.Count == 0 ? "Close" : "Cancel", IsCancel = true, Margin = new Thickness(0, 0, 8, 0) };
+        right.Children.Add(cancel);
+        if (suggestions.Count > 0)
+        {
+            _apply.SetResourceReference(StyleProperty, "Primary");
+            _apply.Click += (_, _) => { if (Chosen.Count > 0) DialogResult = true; };
+            right.Children.Add(_apply);
+            var bulk = new StackPanel { Orientation = Orientation.Horizontal };
+            var all = new Button { Content = "Select _all", Margin = new Thickness(0, 0, 8, 0) };
+            var none = new Button { Content = "Select _none" };
+            all.Click += (_, _) => { foreach (var row in _rows) row.Box.IsChecked = true; };
+            none.Click += (_, _) => { foreach (var row in _rows) row.Box.IsChecked = false; };
+            bulk.Children.Add(all); bulk.Children.Add(none);
+            buttons.Children.Add(bulk);
+        }
+        DockPanel.SetDock(right, Dock.Right); buttons.Children.Insert(0, right);
+        DockPanel.SetDock(buttons, Dock.Bottom); root.Children.Add(buttons);
+
+        if (suggestions.Count > 0)
+        {
+            var list = new ListBox { BorderThickness = new Thickness(1), HorizontalContentAlignment = HorizontalAlignment.Stretch };
+            AutomationProperties.SetName(list, "Steps that can be removed");
+            ScrollViewer.SetHorizontalScrollBarVisibility(list, ScrollBarVisibility.Disabled);
+            foreach (var suggestion in suggestions)
+            {
+                var step = workflow.Steps.FirstOrDefault(s => s.Id == suggestion.StepId);
+                var number = workflow.Steps.IndexOf(step!) + 1;
+                var what = suggestion.MergeIntoId != null ? "Merge" : "Remove";
+                var box = new CheckBox { IsChecked = suggestion.Confidence == CleanupConfidence.High, VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(0, 2, 8, 0) };
+                AutomationProperties.SetName(box, $"{what} step {number}: {step?.Label}");
+                AutomationProperties.SetHelpText(box, suggestion.Rule + ". " + suggestion.Reason);
+                box.Checked += (_, _) => Update(); box.Unchecked += (_, _) => Update();
+                var text = new StackPanel();
+                text.Children.Add(new TextBlock { Text = $"Step {number} · {step?.Label}", FontWeight = FontWeights.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis });
+                text.Children.Add(new TextBlock
+                {
+                    Text = $"{suggestion.Rule}{(suggestion.Confidence == CleanupConfidence.Medium ? " · Check first" : "")}{(suggestion.MergeIntoId != null ? " · merged into the wait before it" : "")}",
+                    FontSize = 11, Foreground = suggestion.Confidence == CleanupConfidence.Medium ? (Brush)Application.Current.Resources["Warning"] : (Brush)Application.Current.Resources["AccentText"]
+                });
+                text.Children.Add(new TextBlock { Text = suggestion.Reason, FontSize = 11, Foreground = muted, TextWrapping = TextWrapping.Wrap });
+                var row = new DockPanel { Margin = new Thickness(2, 4, 2, 4), Tag = step };
+                DockPanel.SetDock(box, Dock.Left); row.Children.Add(box); row.Children.Add(text);
+                _rows.Add((box, suggestion));
+                list.Items.Add(new ListBoxItem { Content = row, Tag = step });
+            }
+            list.SelectionChanged += (_, _) => { if ((list.SelectedItem as ListBoxItem)?.Tag is WorkflowStep step) highlight(step); };
+            root.Children.Add(list);
+        }
+        Content = root;
+        Update();
+        Loaded += (_, _) => { if (suggestions.Count > 0) _apply.Focus(); else cancel.Focus(); };
+    }
+
+    private void Update()
+    {
+        var count = _rows.Count(r => r.Box.IsChecked == true);
+        _apply.Content = count == 0 ? "Remove" : $"Remove {count} step{(count == 1 ? "" : "s")}";
+        _apply.IsEnabled = count > 0;
+        _apply.ToolTip = count == 0 ? "Tick at least one step." : null;
+        ToolTipService.SetShowOnDisabled(_apply, true);
+    }
+}
