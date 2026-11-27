@@ -34,6 +34,7 @@ public partial class BrowserSettingsWindow : Window
         Loaded += (_, _) => ProxyTab.Content ??= new ProxySettingsPanel(ProxyBrowse);
         LoadReporting();
         _savedSettings = CopySettings(settings);
+        RunShortcutHintBox.IsChecked = settings.ShowRunShortcutHint;
         _runVpnProfileId = settings.RunVpnProfileId ?? "";
         _autoRotateRunIdentity = settings.AutoRotateRunIdentity;
         NativeIdentityButton.IsChecked = settings.UseNativeBrowserIdentity;
@@ -122,11 +123,11 @@ public partial class BrowserSettingsWindow : Window
     {
         Keyboard.ClearFocus();
         if (Agent == null) return;
-        var settings = new BrowserSettings { Profiles = _agents.ToList(), SelectedProfileId = Agent.Id, RunVpnProfileId = _runVpnProfileId,
-            AutoRotateRunIdentity = _autoRotateRunIdentity, RuntimeDefaultUserAgent = _engine.DefaultUserAgent,
-            UseNativeBrowserIdentity = NativeIdentityButton.IsChecked == true,
-            TrackingProtectionLevel = _savedSettings.TrackingProtectionLevel, MouseMode = _savedSettings.MouseMode,
-            RandomizeVpnOnStart = _savedSettings.RandomizeVpnOnStart };
+        var settings = CopySettings(_savedSettings);
+        settings.Profiles = _agents.ToList(); settings.SelectedProfileId = Agent.Id;
+        settings.RunVpnProfileId = _runVpnProfileId; settings.AutoRotateRunIdentity = _autoRotateRunIdentity;
+        settings.RuntimeDefaultUserAgent = _engine.DefaultUserAgent;
+        settings.UseNativeBrowserIdentity = NativeIdentityButton.IsChecked == true;
         BrowserSettingsStore.Validate(settings);
         var previous = _engine.CurrentUserAgent;
         await _engine.ApplyUserAgentAsync(UserAgentVersions.Resolve(Agent, _engine.DefaultUserAgent));
@@ -157,6 +158,20 @@ public partial class BrowserSettingsWindow : Window
             SettingsStatus.Text = "Could not save: " + ex.Message;
             RandomizeVpnBox.IsChecked = !on;
         }
+    }
+    private void SaveAppearance_Click(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            var settings = CopySettings(_savedSettings);
+            settings.ShowRunShortcutHint = RunShortcutHintBox.IsChecked == true;
+            _settingsStore.Save(settings);
+            _savedSettings = CopySettings(settings);
+            _applied(CopySettings(settings));
+            SettingsStatus.Text = "Appearance settings saved. Keyboard shortcuts remain active.";
+        }
+        catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException)
+        { SettingsStatus.Text = "Could not save appearance settings: " + ex.Message; }
     }
     private static BrowserSettings CopySettings(BrowserSettings settings) =>
         JsonSerializer.Deserialize<BrowserSettings>(JsonSerializer.Serialize(settings))!;

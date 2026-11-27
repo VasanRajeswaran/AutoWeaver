@@ -40,6 +40,12 @@ public partial class MainWindow
         Log($"{nest.Name}: {chosen.Count} steps nested. Each run performs one of them, picked at random. Change the mode in the step editor.");
     }
 
+    private void NestHeader_Click(object sender, RoutedEventArgs e)
+    {
+        if ((sender as FrameworkElement)?.Tag is WorkflowStep step && _workflow.Nests.FirstOrDefault(n => n.Id == step.NestId) is { } nest) nest.Collapsed = !nest.Collapsed;
+        e.Handled = true;
+    }
+
     private void Unnest_Click(object sender, RoutedEventArgs e)
     {
         if (!StepsEditable) return;
@@ -61,13 +67,14 @@ public partial class MainWindow
         _workflow.Nests.RemoveAll(nest => !members.Contains(nest.Id));
     }
 
-    private void ObserveNest(StepNest nest) => nest.PropertyChanged += (_, _) => { _dirty = true; RefreshNests(); };
+    private void ObserveNest(StepNest nest) => nest.PropertyChanged += (_, e) => { if (e.PropertyName == nameof(StepNest.Collapsed)) QueueViewStateSave(); else _dirty = true; RefreshNests(); };
 
     private void ObserveNests(Workflow workflow) { foreach (var nest in workflow.Nests) ObserveNest(nest); }
 
     /// <summary>Updates the nest captions on every step and the nest section of the editor.</summary>
     private void RefreshNests()
     {
+        NestPresentation.Layout(_workflow);
         if (NestPanel == null) return;
         var byId = _workflow.Nests.ToDictionary(n => n.Id, StringComparer.OrdinalIgnoreCase);
         var groups = _workflow.Steps.Where(s => s.IsNested).GroupBy(s => s.NestId, StringComparer.OrdinalIgnoreCase)
@@ -89,6 +96,7 @@ public partial class MainWindow
             NestHelp.Text = selectedNest.Mode == StepNests.RotateMode
                 ? $"Each run performs the next of its {count} enabled steps, one after another, then starts over. The position is remembered between runs."
                 : $"Each run performs one of its {count} enabled steps, chosen at random. Repeats choose again.";
+            if (selectedNest.ChooseAvailable) NestHelp.Text += " Selection waits for this question and uses only strictly matched available answers. Retries keep the same answer.";
         }
         UpdateCounts();
     }

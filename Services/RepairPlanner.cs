@@ -94,6 +94,15 @@ public static class RepairPlanner
     }
 
     /// <summary>The not-yet-executed steps a resume at <paramref name="resumeAt"/> leaves behind, in order.</summary>
+    internal static IReadOnlyList<WorkflowStep> ExpandSkippedNests(Workflow workflow, IReadOnlyList<WorkflowStep> skipped)
+    {
+        var ids = skipped.Select(s => s.Id).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var known = workflow.Nests.Select(n => n.Id).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var nests = skipped.Where(s => known.Contains(s.NestId)).Select(s => s.NestId).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        // A nest is one execution slot. Leaving alternatives enabled would resurrect a skipped question next run.
+        return workflow.Steps.Where(s => s.Enabled && (ids.Contains(s.Id) || nests.Contains(s.NestId))).ToArray();
+    }
+
     public static IReadOnlyList<WorkflowStep> Skipped(IReadOnlyList<WorkflowStep> pending, WorkflowStep resumeAt)
     {
         var index = -1;

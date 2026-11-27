@@ -44,7 +44,7 @@ public partial class MainWindow
             _groupsRefreshQueued = false;
             if (_closing) return;
             VerifyGrouping();
-            StepGrouping.Layout(_workflow);
+            StepGrouping.Layout(_workflow); NestPresentation.Layout(_workflow);
         }));
     }
 
@@ -214,7 +214,7 @@ public partial class MainWindow
         if (targets.Count == 0) { Log(all ? "This workflow has no groups." : "Select a step in a group to expand or collapse it."); return; }
         foreach (var group in targets) group.Collapsed = !expand;
         // As with clicking a group's header, the selection is left alone (selecting a folded group's row would unfold it).
-        StepGrouping.Layout(_workflow);
+        StepGrouping.Layout(_workflow); NestPresentation.Layout(_workflow);
     }
 
     private void GroupHeader_Click(object sender, RoutedEventArgs e)
@@ -230,7 +230,7 @@ public partial class MainWindow
     private void RevealStep(WorkflowStep? step)
     {
         if (step is not { GroupHidden: true } && step is not { GroupHeaderOnly: true }) return;
-        if (_workflow.Groups.FirstOrDefault(g => g.Id == step.GroupId) is { } group) { group.Collapsed = false; StepGrouping.Layout(_workflow); }
+        if (_workflow.Groups.FirstOrDefault(g => g.Id == step.GroupId) is { } group) { group.Collapsed = false; StepGrouping.Layout(_workflow); NestPresentation.Layout(_workflow); }
     }
 
     // ---- Drag and drop ----
@@ -256,6 +256,11 @@ public partial class MainWindow
 
     private bool _dragWholeGroup, _draggingGroup;
 
+    private void Steps_DragEnd(object sender, RoutedEventArgs e)
+    {
+        _dragStart = null; _dragPressed = null; _dragWholeGroup = false;
+    }
+
     private void Steps_DragStart(object sender, MouseButtonEventArgs e)
     {
         _dragStart = null; _dragPressed = null; _dragWholeGroup = false;
@@ -271,6 +276,7 @@ public partial class MainWindow
 
     private void Steps_DragMove(object sender, MouseEventArgs e)
     {
+        if (e.LeftButton != MouseButtonState.Pressed) { Steps_DragEnd(sender, e); return; }
         if (_dragStart is not { } start || _dragPressed == null || e.LeftButton != MouseButtonState.Pressed) return;
         var moved = e.GetPosition(StepsList) - start;
         if (Math.Abs(moved.X) < SystemParameters.MinimumHorizontalDragDistance && Math.Abs(moved.Y) < SystemParameters.MinimumVerticalDragDistance) return;

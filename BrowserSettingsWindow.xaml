@@ -64,6 +64,13 @@
         </Grid>
       </TabItem>
       <TabItem Header="Proxies · HTTP · SOCKS5" x:Name="ProxyTab"/>
+      <TabItem Header="Appearance">
+        <StackPanel Margin="0,20,0,0">
+          <CheckBox x:Name="RunShortcutHintBox" Content="Show keyboard shortcut hint in the browser" Margin="0,0,0,10"/>
+          <TextBlock Text="Shows the CTRL and Alt reminder during Studio runs. Turning it off keeps the keyboard shortcuts active." TextWrapping="Wrap" Foreground="{StaticResource Muted}" Margin="0,0,0,16"/>
+          <Button x:Name="SaveAppearanceButton" Content="Save appearance settings" Click="SaveAppearance_Click" HorizontalAlignment="Left"/>
+        </StackPanel>
+      </TabItem>
       <TabItem Header="Privacy">
         <ScrollViewer VerticalScrollBarVisibility="Auto">
           <StackPanel Margin="0,20,12,0" MaxWidth="720" HorizontalAlignment="Left">

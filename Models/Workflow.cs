@@ -1,3 +1,4 @@
+using System.Text;
 using System.Collections.ObjectModel;
 using System.ComponentModel;
 using System.Runtime.CompilerServices;
@@ -117,6 +118,12 @@ public sealed class StepNest : ObservableModel
 {
     public string Id { get; set; } = Guid.NewGuid().ToString("N");
     private string _name = "Nest", _mode = "random";
+    private bool _chooseAvailable;
+    /// <summary>Choose from strictly matched, enabled options when this nest is reached.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool ChooseAvailable { get => _chooseAvailable; set => Set(ref _chooseAvailable, value); }
+    private bool _collapsed = true;
+    public bool Collapsed { get => _collapsed; set => Set(ref _collapsed, value); }
     public string Name { get => _name; set => Set(ref _name, value); }
     public string Mode { get => _mode; set => Set(ref _mode, value); }
 }
@@ -147,7 +154,7 @@ public sealed class WorkflowStep : ObservableModel
     private bool _enabled = true, _sensitive, _optional;
     private int _delayMs = 350, _timeoutMs = 10000;
     public string Kind { get => _kind; set { Set(ref _kind, value); Refresh(); } }
-    public string Label { get => _label; set => Set(ref _label, value); }
+    public string Label { get => _label; set { if (Set(ref _label, value)) PropertyChangedFor(nameof(DisplayLabel)); } }
     public string Selector { get => _selector; set => Set(ref _selector, value); }
     public string Value { get => _value; set { Set(ref _value, value); Refresh(); } }
     public string ApiEndpoint { get => _apiEndpoint; set { Set(ref _apiEndpoint, value); Refresh(); } }
@@ -195,6 +202,12 @@ public sealed class WorkflowStep : ObservableModel
     /// <summary>Recorded from 0.20.0 on: what the target was besides its selector, for repair and review. Null for older
     /// steps and for steps without a target; replay does not use it.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public TargetHints? Hints { get; set; }
+    private QuestionMatch? _question;
+    /// <summary>User-edited question only; original recorded hints are retained.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public QuestionMatch? Question
+    { get => _question; set { if (Set(ref _question, value)) { PropertyChangedFor(nameof(QuestionDisplay)); PropertyChangedFor(nameof(HasQuestion)); } } }
+    [JsonIgnore] public string QuestionDisplay => Question?.Pattern ?? Services.QuestionMatching.Recorded(this).Text;
+    [JsonIgnore] public bool HasQuestion => QuestionDisplay.Length > 0;
     /// <summary>Empty, or the ID of a <see cref="StepNest"/> in the owning workflow.</summary>
     public string NestId { get => _nestId; set { if (Set(ref _nestId, value)) Refresh(); } }
     [JsonIgnore] public bool IsNested => !string.IsNullOrEmpty(NestId);
@@ -225,6 +238,15 @@ public sealed class WorkflowStep : ObservableModel
     [JsonIgnore] public bool GroupHeaderOnly { get => _groupHeaderOnly; set => Set(ref _groupHeaderOnly, value); }
     [JsonIgnore] public bool GroupCollapsed { get => _groupCollapsed; set => Set(ref _groupCollapsed, value); }
     [JsonIgnore] public string Status { get => _status; set => Set(ref _status, value); }
+    private string _nestHeader = "";
+    private bool _nestHidden, _nestHeaderOnly, _nestCollapsed;
+    [JsonIgnore] public string NestHeader { get => _nestHeader; set => Set(ref _nestHeader, value); }
+    [JsonIgnore] public bool NestHidden { get => _nestHidden; set => Set(ref _nestHidden, value); }
+    [JsonIgnore] public bool NestHeaderOnly { get => _nestHeaderOnly; set => Set(ref _nestHeaderOnly, value); }
+    [JsonIgnore] public bool NestCollapsed { get => _nestCollapsed; set => Set(ref _nestCollapsed, value); }
+    [JsonIgnore] public string DisplayLabel => DisplayText(Label);
+    [JsonIgnore] public string DisplaySummary => DisplayText(Summary);
+    private static string DisplayText(string value) => string.Concat(value.EnumerateRunes().Where(r => System.Text.Rune.GetUnicodeCategory(r) != System.Globalization.UnicodeCategory.PrivateUse && r.Value != 0xfffd).Select(r => r.ToString()));
     [JsonIgnore] public string KindDisplay => Kind.ToUpperInvariant();
     /// <summary>A plain name for the step kind where its code is not one (drag, from 0.20.4); otherwise the kind itself.</summary>
     [JsonIgnore] public string KindLabel => Kind == "drag" ? "Drag and drop" : Kind;
@@ -283,6 +305,11 @@ public sealed class PageFingerprint
 /// </summary>
 public sealed class TargetHints
 {
+    /// <summary>Full recorded question where available; legacy recordings keep their truncated context.</summary>
+    private string? _questionText;
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? Question { get => _questionText; set => _questionText = value is null ? null : value[..Math.Min(value.Length, 1000)]; }
+    /// <summary>How the full question was read. Null on older recordings means an accessible name.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? QuestionSource { get; set; }
     private static string Cut(string? value, int max) => value is null ? "" : value.Length <= max ? value : value[..max];
     private static double Finite(double value) => double.IsFinite(value) ? Math.Clamp(value, -1_000_000, 1_000_000) : 0;
     private string _tag = "", _role = "", _type = "", _name = "", _label = "", _text = "", _dropSelector = "";
@@ -343,6 +370,13 @@ public sealed class TargetItem
 }
 
 /// <summary>A named group around a target (0.20.6): its role (fieldset, radiogroup, group) and accessible name.</summary>
+public sealed class QuestionMatch
+{
+    public string Pattern { get; set; } = "";
+    /// <summary>Older recordings retained only the start of a question. Explicitly preserved by the editor.</summary>
+    public bool Prefix { get; set; }
+}
+
 public sealed class TargetGroup
 {
     private string _role = "", _name = "";

@@ -228,10 +228,13 @@ public sealed partial class BrowserAutomation
                     target = candidate.Anchor!;
                 }
                 else if (!OnExpectedSite(target.Url, current)) continue;
+                if (target.Context.Page is not ("" or "main")) continue;
                 items.Add(new
                 {
                     primary = ResolveVariables(target.Selector),
                     alternatives = target.Candidates.Select(ResolveVariables).Distinct(StringComparer.Ordinal).ToArray(),
+                    hints = JsonSerializer.Deserialize<JsonElement>(TargetMatch.HintsJson(target) ?? "null"),
+                    frames = target.Context.Frames.Select(ResolveVariables).ToArray(),
                     mode = candidate.Probe == RepairProbe.Actionable ? "actionable" : "present"
                 });
                 owners.Add(i);
@@ -241,7 +244,7 @@ public sealed partial class BrowserAutomation
         RepairProbeReply? reply = null;
         try
         {
-            var raw = await _browser.LiveCore().GuardedScriptAsync(FrameScoped($"document.readyState === 'loading' ? null : (window.__autoweaver?.probe?.({Js(items)}) ?? null)", _frameScope));
+            var raw = await _browser.LiveCore().GuardedScriptAsync($"document.readyState === 'loading' ? null : (window.__autoweaver?.probe?.({Js(items)}) ?? null)");
             if (raw is not ("null" or "")) reply = JsonSerializer.Deserialize<RepairProbeReply>(raw, Json);
         }
         catch (Exception ex) when (ex is JsonException or InvalidOperationException or System.Runtime.InteropServices.COMException) { /* The page is being replaced. */ }
@@ -267,7 +270,7 @@ public sealed partial class BrowserAutomation
         // Recorded steps count as done for this run, so the pending list starts at the paused step again.
         var pending = PendingSteps(workflow, nestChoices);
         var resumeAt = target != null && pending.Contains(target) ? target : pending.FirstOrDefault();
-        IReadOnlyList<WorkflowStep> skipped = resumeAt == null ? [] : RepairPlanner.Skipped(pending, resumeAt);
+        IReadOnlyList<WorkflowStep> skipped = resumeAt == null ? [] : RepairPlanner.ExpandSkippedNests(workflow, RepairPlanner.Skipped(pending, resumeAt));
         foreach (var step in skipped)
         {
             step.Enabled = false; step.Status = "Disabled · website changed";

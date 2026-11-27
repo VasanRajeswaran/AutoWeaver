@@ -9,13 +9,20 @@ namespace AutoWeaver;
 
 public sealed class StepTargetWindow : Window
 {
-    public StepTargetWindow(WorkflowStep step, Func<Task<(string Url, Services.Navigation.PageIdentity Identity)?>>? openPage = null)
+    public bool ApplyQuestionToRelated { get; private set; }
+    public StepTargetWindow(WorkflowStep step, Func<Task<(string Url, Services.Navigation.PageIdentity Identity)?>>? openPage = null, int relatedQuestions = 0)
     {
         SetResourceReference(StyleProperty, typeof(Window));
         Title = "Target context & outcome"; Width = 660; Height = 780; MinHeight = 600;
         WindowStartupLocation = WindowStartupLocation.CenterOwner;
         var body = new StackPanel { Margin = new Thickness(24) };
         body.Children.Add(new TextBlock { Text = "Find the right target. Verify the result.", FontSize = 21, TextWrapping = TextWrapping.Wrap });
+        var question = new QuestionEditor(step);
+        body.Children.Add(question);
+        var related = new CheckBox { Content = $"Also apply this question rule to {relatedQuestions} related step(s)", Margin = new Thickness(0, 12, 0, 0),
+            Visibility = relatedQuestions > 0 ? Visibility.Visible : Visibility.Collapsed,
+            ToolTip = "Updates other answers/actions with the same recorded question, page and frame. Their target selectors and answers stay unchanged." };
+        body.Children.Add(related);
         TextBox Field(string label, string value, bool multi = false, Panel? into = null)
         {
             var target = into ?? body;
@@ -149,6 +156,7 @@ public sealed class StepTargetWindow : Window
                 var clone = JsonSerializer.Deserialize<WorkflowStep>(JsonSerializer.Serialize(step))!;
                 clone.Context = new() { Page = page.Text.Trim(), Frames = Lines(frames.Text) };
                 clone.Candidates = Lines(alternatives.Text);
+                clone.Question = question.Read();
                 var kind = (string)kinds.SelectedItem;
                 clone.Outcome = kind == "none" ? null : new StepOutcome
                 {
@@ -172,6 +180,8 @@ public sealed class StepTargetWindow : Window
                     step.Intent = built.Heading.Length == 0 && built.Title.Length == 0 && built.Parts.Count == 0 ? null : built;
                 }
                 step.Context = clone.Context; step.Candidates = clone.Candidates; step.Outcome = clone.Outcome;
+                step.Question = clone.Question;
+                ApplyQuestionToRelated = related.IsChecked == true;
                 step.Repeat = repeatOptions[Math.Max(0, repeat.SelectedIndex)].Item1; step.Refresh();
                 DialogResult = true;
             }

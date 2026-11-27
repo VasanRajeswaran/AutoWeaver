@@ -91,8 +91,14 @@ public static partial class StepPageGrouping
             else
             {
                 var (score, reason) = Score(step, cause, url, here, tab, comparable ? reference : null, comparable ? marks : null, self, submitted, newDocument);
+                var fixedDecision = fixedAt?.Invoke(i);
+                if (fixedDecision == null && RecentQuestionMatches(steps, i, startsPage))
+                {
+                    score -= 2;
+                    reason = string.IsNullOrEmpty(reason) ? "recent question context kept" : reason + ", recent question context kept";
+                }
                 scores[i] = score; reasons[i] = reason;
-                if (fixedAt?.Invoke(i) is bool recorded)
+                if (fixedDecision is bool recorded)
                 {
                     startsPage[i] = recorded; fixedBreak[i] = true;
                     if (recorded) reason = "recorded page change" + (step.Page?.Reason is { Length: > 0 } why ? " (" + why + ")" : "");
@@ -280,6 +286,8 @@ public static partial class StepPageGrouping
     {
         public int StepsGrouped => Members.Count;
         public IReadOnlyList<StepGroup> Joined { get; init; } = [];
+        public IReadOnlyList<StepGroup>? PreviousGroups { get; init; }
+        public IReadOnlyDictionary<string, string>? PreviousMembers { get; init; }
         /// <summary>One line per page boundary found: "step N: reasons (score)", for the Log.</summary>
         public IReadOnlyList<string> Explanation { get; init; } = [];
     }
@@ -291,7 +299,7 @@ public static partial class StepPageGrouping
     /// otherwise it becomes a new group "Page N" with its own colour. Existing members, called groups and every condition
     /// that names a group are left exactly as they were.
     /// </summary>
-    public static Result Apply(Workflow workflow, Func<WorkflowStep, bool>? eligible = null)
+    public static Result Apply(Workflow workflow, Func<WorkflowStep, bool>? eligible = null, bool joinExisting = true)
     {
         var steps = workflow.Steps;
         var pages = Detect(steps.ToList());
@@ -308,8 +316,8 @@ public static partial class StepPageGrouping
             if (current == null || pages.PageOf[i] != currentPage)
             {
                 StepGroup? join = null;
-                if (current == null && i > 0 && pages.PageOf[i - 1] == pages.PageOf[i]) join = DisplayGroup(workflow, steps[i - 1]);
-                if (join == null)
+                if (joinExisting && current == null && i > 0 && pages.PageOf[i - 1] == pages.PageOf[i]) join = DisplayGroup(workflow, steps[i - 1]);
+                if (joinExisting && join == null)
                 {
                     var end = i;
                     while (end < steps.Count && Free(end) && pages.PageOf[end] == pages.PageOf[i]) end++;
@@ -360,6 +368,23 @@ public static partial class StepPageGrouping
         return highest + 1;
     }
 
+    /// <summary>Rebuilds display groups; called/referenced groups retain their identity and exact membership.</summary>
+    public static Result Rebuild(Workflow workflow)
+    {
+        var previous = workflow.Groups.ToList();
+        var membership = workflow.Steps.ToDictionary(s => s.Id, s => s.GroupId, StringComparer.Ordinal);
+        var referenced = workflow.Steps.SelectMany(WorkflowLogic.Actions).Where(a => a.Type is "runGroup" or "skipGroup" or "goToGroup")
+            .Select(a => a.Target).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var locked = previous.Where(g => g.Run != null || referenced.Contains(g.Id)).Select(g => g.Id).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var firstColor = workflow.Steps.Select(s => previous.FirstOrDefault(g => g.Id == s.GroupId && !locked.Contains(g.Id))?.Color).FirstOrDefault(c => c != null);
+        var offset = (PageOrder.ToList().FindIndex(c => string.Equals(c, firstColor, StringComparison.OrdinalIgnoreCase)) + 1) % PageOrder.Count;
+        foreach (var step in workflow.Steps) if (!locked.Contains(step.GroupId)) step.GroupId = "";
+        workflow.Groups.RemoveAll(g => !locked.Contains(g.Id));
+        var result = Apply(workflow, s => !locked.Contains(s.GroupId), joinExisting: false);
+        for (var i = 0; i < result.Created.Count; i++) result.Created[i].Color = PageOrder[(offset + i) % PageOrder.Count];
+        return result with { PreviousGroups = previous, PreviousMembers = membership };
+    }
+
     [GeneratedRegex(@"^Page (\d{1,6})$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex PageName();
 
@@ -383,6 +408,12 @@ public static partial class StepPageGrouping
     /// </summary>
     public static (int Removed, int Kept) Undo(Workflow workflow, Result result)
     {
+        if (result.PreviousGroups is { } previous && result.PreviousMembers is { } membership)
+        {
+            workflow.Groups.Clear(); workflow.Groups.AddRange(previous);
+            foreach (var step in workflow.Steps) if (membership.TryGetValue(step.Id, out var group)) step.GroupId = group;
+            return (result.Created.Count, 0);
+        }
         var referenced = workflow.Steps.SelectMany(WorkflowLogic.Actions).Where(a => a.Type is "runGroup" or "skipGroup" or "goToGroup")
             .Select(a => a.Target).ToHashSet(StringComparer.OrdinalIgnoreCase);
         bool Locked(StepGroup group) => group.Run != null || referenced.Contains(group.Id);

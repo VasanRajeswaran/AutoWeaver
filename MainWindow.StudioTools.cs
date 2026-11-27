@@ -219,10 +219,9 @@ public partial class MainWindow
             return item;
         }
         var blocked = StepToolBlocked();
-        var groupBlocked = blocked ?? (_workflow.Steps.All(s => s.GroupId.Length > 0)
-            ? "Every step is already in a group. Auto grouping only groups ungrouped steps; existing groups are never changed." : null);
+        var groupBlocked = blocked;
         menu.Items.Add(Item("Auto _Group Steps By Page", "tabs_20_regular",
-            "Put the ungrouped steps in groups by page: Page 1, Page 2, … each with its own colour. Existing groups are not changed. Double-click a group's header to rename it.",
+            "Rebuild page groups from the recorded page changes and refresh their colours, even when already grouped. Actions and nests stay in order; groups used by workflow logic are preserved.",
             () => AutoGroupByPage(null, ""), groupBlocked));
         if (_autoGroupUndo != null && ReferenceEquals(_autoGroupUndoWorkflow, _workflow))
             menu.Items.Add(Item("_Undo Auto-Grouping", "arrow_previous_20_regular", "Remove the page groups the last auto grouping created. The steps stay where they are.", UndoAutoGroup, blocked));
@@ -240,9 +239,10 @@ public partial class MainWindow
     internal void AutoGroupByPage(Func<WorkflowStep, bool>? eligible, string trigger)
     {
         if (!CanEditGroups()) return;
-        var change = StepGrouping.Begin(_workflow, GroupChangeKind.AutoGroup);
-        var result = StepPageGrouping.Apply(_workflow, eligible);
-        if (result.StepsGrouped == 0) { Log("Auto grouping" + trigger + ": there are no ungrouped steps to group. Existing groups are never changed."); return; }
+        var rebuild = eligible == null;
+        var change = StepGrouping.Begin(_workflow, rebuild ? GroupChangeKind.Assign : GroupChangeKind.AutoGroup, rebuild ? _workflow.Steps : null);
+        var result = rebuild ? StepPageGrouping.Rebuild(_workflow) : StepPageGrouping.Apply(_workflow, eligible);
+        if (result.StepsGrouped == 0) { Log("Auto grouping" + trigger + ": no eligible display groups; groups used by workflow logic are kept."); return; }
         if (!CommitGroups(change)) return;
         foreach (var group in result.Created) ObserveGroup(group);
         ForgetAutoGroupUndo();
@@ -252,8 +252,9 @@ public partial class MainWindow
         RefreshGroups();
         var names = string.Join(", ", result.Created.Select(g => g.Name));
         var joined = result.Joined.Count == 0 ? "" : $" Steps on the page of an existing group joined it: {string.Join(", ", result.Joined.Select(g => g.Name))}.";
-        Log($"Auto grouping{trigger}: {result.StepsGrouped} step(s) put in {result.Created.Count} new page group(s){(names.Length > 0 ? ": " + names : "")}.{joined} Existing steps kept their groups. "
-            + "Double-click a group's header (or press F2) to rename it; Step tools › Undo auto-grouping removes these groups.");
+        Log($"Auto grouping{trigger}: {result.StepsGrouped} step(s) put in {result.Created.Count} page group(s){(names.Length > 0 ? ": " + names : "")}.{joined} "
+            + (rebuild ? "Page groups and colours were rebuilt; action order and executable groups were preserved. " : "Existing groups were preserved. ")
+            + "Step tools › Undo auto-grouping restores the previous grouping.");
         if (result.Explanation.Count > 0) Log("Page changes found: " + string.Join("; ", result.Explanation.Take(40)) + (result.Explanation.Count > 40 ? $"; … {result.Explanation.Count - 40} more" : "") + ".");
     }
 
@@ -262,7 +263,7 @@ public partial class MainWindow
         if (_autoGroupUndo == null || !ReferenceEquals(_autoGroupUndoWorkflow, _workflow) || !CanEditGroups()) return;
         var result = _autoGroupUndo;
         ForgetAutoGroupUndo();
-        var change = StepGrouping.Begin(_workflow, GroupChangeKind.Undo, _workflow.Steps.Where(s => result.Members.ContainsKey(s.Id)));
+        var change = StepGrouping.Begin(_workflow, result.PreviousGroups != null ? GroupChangeKind.Assign : GroupChangeKind.Undo, _workflow.Steps.Where(s => result.Members.ContainsKey(s.Id)));
         var (removed, kept) = StepPageGrouping.Undo(_workflow, result);
         if (!CommitGroups(change)) return;
         _dirty = true;

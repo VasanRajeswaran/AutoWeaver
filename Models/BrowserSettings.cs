@@ -5,6 +5,7 @@ namespace AutoWeaver.Models;
 /// <summary>Browser preferences are separate from workflow scripts and the browser's cookie profile.</summary>
 public sealed class BrowserSettings
 {
+    public bool ShowRunShortcutHint { get; set; } = true;
     public int Version { get; set; } = 1;
     public string SelectedProfileId { get; set; } = "edge-default";
     public List<UserAgentProfile> Profiles { get; set; } = new();

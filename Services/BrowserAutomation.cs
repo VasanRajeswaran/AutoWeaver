@@ -154,6 +154,8 @@ public sealed partial class BrowserAutomation : IDisposable
     private WorkflowStep? _lastRecorded;
     private void Record(WorkflowStep step)
     {
+        ApplyRecordedQuestion(step);
+        if (IsRecording) _questionRecordingSteps.Add(step);
         // After the anchor, in recording order (0.20.6; a repair: in front of the next step). See PlaceRecordedStep.
         if (IsInserting && _insertionWorkflow != null) PlaceRecordedStep(step);
         _lastRecorded = step;
@@ -479,6 +481,7 @@ public sealed partial class BrowserAutomation : IDisposable
         if (IsRecording) return;
         ValidateUrl(CurrentUrl);
         IsRecording = true;
+        PrepareQuestionRecording();
         _lastRecorded = null;
         _lastRecordedUrl = CurrentUrl;
         RecordingDiagnostics.Clear();
@@ -727,9 +730,11 @@ public sealed partial class BrowserAutomation : IDisposable
                 }, ct);
                 // Randomized nests choose one member for each repetition; the other members sit this run out.
                 var nestChoices = _iterationNestChoices = queue.BeginIteration(iteration);
+                var availableNests = new AvailableNestSelection();
                 StepNests.Plan(workflow, workflow.Steps.Where(s => s.Enabled).ToArray(), chosen: (nest, pick, members) =>
                 {
                     nestChoices[nest.Id] = pick.Id;
+                    if (nest.ChooseAvailable) { Log?.Invoke($"Run {iteration} · {nest.Name}: will choose from available options when its question is reached."); return; }
                     foreach (var member in members) if (!ReferenceEquals(member, pick)) { member.Status = "Not chosen this run"; queue.Mark(member, StepRunState.Skipped, "Not chosen this run."); }
                     Log?.Invoke($"Run {iteration} · {nest.Name} ({StepNests.ModeName(nest.Mode)}): chose '{pick.Label}' ({members.ToList().IndexOf(pick) + 1} of {members.Count}).");
                 });
@@ -776,6 +781,9 @@ public sealed partial class BrowserAutomation : IDisposable
                     var finished = StepRunState.Completed;
                     try
                     {
+                        var selected = await availableNests.ResolveAsync(workflow, step, ProbeAvailableNestAsync, StepNests.DefaultChooser, m => Log?.Invoke(m), ct);
+                        if (workflow.Nests.Any(n => n.ChooseAvailable && string.Equals(n.Id, step.NestId, StringComparison.OrdinalIgnoreCase)))
+                        { queue.SelectAvailableMember(step, selected); step = selected; }
                         await CaptureDebugAsync(step, "Before");
                         if (step.Kind != "wait") await DelayAsync(_rhythm.BeforeAction(step.DelayMs), ct);
                         await CaptureStep(step, "Before");
@@ -1349,7 +1357,21 @@ public sealed partial class BrowserAutomation : IDisposable
     /// receipt proves the target was not clicked (the press landed elsewhere, or the pointer
     /// was dragged off before release), so a delivered click is never repeated.
     /// </summary>
+    private object? _clickAim;
     private async Task ClickAsync(ResolvedTarget target, WorkflowStep step, CancellationToken ct, string button = "left", int count = 1)
+    {
+        var previousAim = _clickAim;
+        var aim = _rhythm.Aim(1, 1);
+        _clickAim = new { x = aim.X, y = aim.Y };
+        try
+        {
+            target = await ResolveTargetAsync(step.Selector, step.TimeoutMs, ct);
+            await ClickWithAimAsync(target, step, ct, button, count);
+        }
+        finally { _clickAim = previousAim; }
+    }
+
+    private async Task ClickWithAimAsync(ResolvedTarget target, WorkflowStep step, CancellationToken ct, string button, int count)
     {
         var browserInput = false; // Automatic mode: set once the real mouse could not deliver this click.
         for (var attempt = 1; ; attempt++)
@@ -1619,7 +1641,7 @@ public sealed partial class BrowserAutomation : IDisposable
             // Ease toward the destination; read actual offsets again before more input.
             // Notch size, pace and the odd reading pause follow this run's style.
             await CdpAsync("Input.dispatchMouseEvent", new { type = "mouseWheel", x = target.X, y = target.Y, deltaX = _rhythm.WheelDelta(dx), deltaY = _rhythm.WheelDelta(dy) }, ct);
-            await Task.Delay(_rhythm.WheelPause(1, paceToY is { } end ? Math.Abs(end - target.ScrollY) : Math.Max(Math.Abs(dx), Math.Abs(dy))), ct);
+            await Task.Delay(_rhythm.WheelPause(_options.Speed, paceToY is { } end ? Math.Abs(end - target.ScrollY) : Math.Max(Math.Abs(dx), Math.Abs(dy))), ct);
         }
         throw new TimeoutException("The scroll container was not found or the recorded position could not be reached before the step timeout.");
     }
@@ -1806,7 +1828,7 @@ public sealed partial class BrowserAutomation : IDisposable
 
     private async Task<ResolvedTarget?> ReadResolvedAsync(string selector)
     {
-        var raw = await _browser.LiveCore().GuardedScriptAsync(FrameScoped($"window.__autoweaver?.resolve({Js(ResolveVariables(selector))}, true, false) ?? null", _frameScope));
+        var raw = await _browser.LiveCore().GuardedScriptAsync(FrameScoped($"window.__autoweaver?.resolve({Js(ResolveVariables(selector))}, true, false, {JsonSerializer.Serialize(_clickAim)}) ?? null", _frameScope));
         var target = JsonSerializer.Deserialize<ResolvedTarget>(raw, Json);
         if (!string.IsNullOrWhiteSpace(target?.Error)) throw new InvalidOperationException(target.Error);
         return target;
@@ -1970,6 +1992,7 @@ public sealed partial class BrowserAutomation : IDisposable
                     step = step!;
                     // Endpoint configuration belongs to the app editor, never to website messages.
                     step.ApiEndpoint = "";
+                    step.Question = null; // Question exceptions require the user's editor or native-menu approval.
                     step.Context = new BrowserStepContext { Frames = FramesFrom(root) };
                     step.Outcome = null;
                     // Page grouping (0.20.6): the top document this action happened in (frames send through it), so a
@@ -1985,7 +2008,9 @@ public sealed partial class BrowserAutomation : IDisposable
                     // Typing that resumed after a pause revises the same step; it is not a second overwrite.
                     if (payload.TryGetProperty("amend", out var amend) && amend.ValueKind == JsonValueKind.True && step.Kind == "fill"
                         && _lastRecorded is { Kind: "fill" } previous && previous.Selector == step.Selector
-                        && previous.Sensitive == step.Sensitive && previous.Url == step.Url)
+                        && previous.Sensitive == step.Sensitive && previous.Url == step.Url
+                        && previous.Context.Page == step.Context.Page
+                        && previous.Context.Frames.SequenceEqual(step.Context.Frames, StringComparer.Ordinal))
                     {
                         previous.Value = step.Value; previous.Label = step.Label; previous.Candidates = step.Candidates;
                         previous.DelayMs = (int)Math.Min(3600000L, (long)previous.DelayMs + step.DelayMs);
@@ -2169,7 +2194,9 @@ public sealed partial class BrowserAutomation : IDisposable
 
     private async void OnContextMenuRequested(object? sender, CoreWebView2ContextMenuRequestedEventArgs args)
     {
-        if (_disposed || IsRunning || IsRecording) return;
+        if (_disposed) return;
+        if (IsRecording) { await AddQuestionContextMenuAsync(args); return; }
+        if (IsRunning) return;
         // Some WebView2 runtimes report IsRequestedForMainFrame=false for top-document fields.
         // Match the native frame URL and consume a fresh trusted top-document DOM event instead.
         if (args.ContextMenuTarget.FrameUri != CurrentUrl) return;

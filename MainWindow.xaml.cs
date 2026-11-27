@@ -135,7 +135,12 @@ public partial class MainWindow : Window
         };
         _engine.Log += Log;
         _engine.StepRecorded += OnRecordedStep;
-        _engine.StepAmended += step => { if (!_workflow.Steps.Contains(step)) _workflow.Steps.Add(step); StepsList.SelectedItem = step; StepsList.ScrollIntoView(step); _dirty = true; UpdateCounts(); };
+        _engine.StepAmended += step =>
+        {
+            // A delayed typing amendment must not recreate a step deleted during live editing.
+            if (!_workflow.Steps.Contains(step)) { Log("Ignored a late recording amendment for a deleted step; the deletion was kept."); return; }
+            StepsList.SelectedItem = step; StepsList.ScrollIntoView(step); _dirty = true; UpdateCounts();
+        };
         _engine.Progress += p =>
         {
             StatusText.Text = $"Run {p.Iteration} · Step {p.Index + 1}/{p.Total} · {p.Message}";
@@ -577,11 +582,16 @@ public partial class MainWindow : Window
             var t = doc.RootElement;
             string Read(string key) => t.TryGetProperty(key, out var value) ? value.GetString() ?? "" : "";
             var type = Read("inputType"); var tag = Read("tag").ToLowerInvariant();
+            var pickedHints = t.TryGetProperty("hints", out var hintsJson) ? hintsJson.Deserialize<TargetHints>(Json) : null;
+            var pickedCandidates = t.TryGetProperty("candidates", out var candidatesJson) ? candidatesJson.Deserialize<List<string>>(Json) ?? [] : [];
             if (_retargetStep != null)
             {
                 _retargetStep.Selector = _retargetStep.Kind == "scroll" ? Read("scrollSelector") : Read("selector");
                 _retargetStep.Url = Read("url");
                 _retargetStep.Context.Frames = Frames(t);
+                _retargetStep.Hints = pickedHints;
+                _retargetStep.Candidates = pickedCandidates;
+                _retargetStep.Question = null; // A newly picked target supplies new question evidence.
                 _retargetStep.Refresh();
                 Log("Updated the selected step's target.");
                 // "Select from page" in the step editor: reopen it (and capture a Change Detection baseline if none exists).
@@ -594,6 +604,7 @@ public partial class MainWindow : Window
             var secret = type == "password" || t.TryGetProperty("sensitive", out var sensitive) && sensitive.ValueKind == JsonValueKind.True;
             var step = new WorkflowStep { Kind = kind, Label = Read("label"), Selector = Read("selector"), Url = Read("url"), Sensitive = secret, Value = "" };
             step.Context.Frames = Frames(t);
+            step.Hints = pickedHints; step.Candidates = pickedCandidates;
             if (step.Context.Frames.Count > 0) Log($"The element is inside a frame ({string.Join(" > ", step.Context.Frames)}); the step remembers it.");
             if (string.IsNullOrWhiteSpace(step.Label)) step.Label = "Picked " + tag;
             AddStep(step);
@@ -711,7 +722,17 @@ public partial class MainWindow : Window
     private void TargetContext_Click(object sender, RoutedEventArgs e)
     {
         if (!StepsEditable || CurrentEditStep is not { } step) return;
-        if (new StepTargetWindow(step, _engine.OpenPageIdentityAsync) { Owner = this }.ShowDialog() == true) _dirty = true;
+        var related = !_running ? QuestionMatching.RelatedSteps(step, _workflow.Steps) : [];
+        var editor = new StepTargetWindow(step, _engine.OpenPageIdentityAsync, related.Count) { Owner = this };
+        if (editor.ShowDialog() == true)
+        {
+            if (editor.ApplyQuestionToRelated)
+            {
+                foreach (var other in related) other.Question = step.Question is { } rule ? new() { Pattern = rule.Pattern, Prefix = rule.Prefix } : null;
+                Log($"Updated the question rule on {related.Count} related step(s); their answers and selectors were kept.");
+            }
+            _dirty = true;
+        }
     }
     private async void RunStep_Click(object sender, RoutedEventArgs e) { if (Selected != null) await RunAsync([Selected], _debugSession, _debugSession); }
     private async void RunFrom_Click(object sender, RoutedEventArgs e) { if (Selected != null) await RunAsync(_workflow.Steps.Skip(StepsList.SelectedIndex).ToList(), _debugSession, _debugSession); }

@@ -273,8 +273,10 @@ public sealed partial class PlaywrightWorkflowRunner
                 for (var iteration = _currentRepetition; iteration < _currentRepetition + options.RepeatCount; iteration++)
                 {
                     // Randomized nests: exactly one enabled member of each nest runs in this repetition.
+                    var availableNests = new AvailableNestSelection();
                     var steps = StepNests.Plan(workflow, enabled, NestChooser, (nest, pick, members) =>
                     {
+                        if (nest.ChooseAvailable) { Log?.Invoke($"{nest.Name}: will choose from available options when its question is reached."); return; }
                         foreach (var member in members) if (!ReferenceEquals(member, pick)) member.Status = "Not chosen this run";
                         _evidence.Add(new { iteration, nest = nest.Id, nestMode = nest.Mode, chosen = pick.Id, members = members.Count });
                     });
@@ -340,6 +342,10 @@ public sealed partial class PlaywrightWorkflowRunner
                         var started = DateTimeOffset.UtcNow;
                         try
                         {
+                            _stepStage = "target lookup";
+                            step = await availableNests.ResolveAsync(workflow, step, (members, token) => ProbeAvailableNestAsync(livePage, members, token), NestChooser, m => Log?.Invoke(m), ct);
+                            steps[index] = step;
+                            _stepStage = "pre-action delay";
                             // Recorded DelayMs belongs before this action, matching interactive replay and exports.
                             if (step.Kind != "wait") await Task.Delay((int)(_rhythm.BeforeAction(step.DelayMs) / options.Speed), ct);
                             await CaptureStep(step, "Before");

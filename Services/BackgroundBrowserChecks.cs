@@ -62,6 +62,17 @@ public static class BackgroundBrowserChecks
             throw new InvalidOperationException("Expected a controlled failure containing: " + expected);
         }
 
+        foreach (var framed in new[] { false, true })
+        await Check("Typing stops on " + (framed ? "frame" : "page") + " navigation without leaking into a reused selector", async key =>
+        {
+            var before = site.Count("/typing-leak");
+            var type = Step("type", "#typing", "abcdefghijklmnopqrstuvwxyz", frames: framed ? ["#typing-frame"] : null);
+            var flow = Flow(type); flow.StartUrl = site.Url + (framed ? "typing-frame" : "typing-start");
+            try { await Run(flow, key, options: new() { UseWindowsCursor = false, Speed = .5 }); throw new Exception("Typing continued after navigation."); }
+            catch (InvalidOperationException ex) when (ex.Message.Contains("navigated during typing")) { }
+            Assert(site.Count("/typing-leak") == before, "Text reached the successor document's same-selector field.");
+        });
+
         await Check("Semantic fallback, delayed target, type, selection and state verification", async key =>
         {
             var fill = Step("fill", "#old-name", "Ada"); fill.Candidates.Add("#name"); fill.Outcome = Outcome("value", "Ada");
@@ -600,6 +611,9 @@ public static class BackgroundBrowserChecks
                         "/hidden-duplicate" => HiddenDuplicatePage,
                         "/webrtc" => WebRtcPage,
                         "/glide" => GlidePage,
+                        "/typing-start" => "<input id='typing' oninput=\"location.href='/typing-end'\">",
+                        "/typing-end" => "<input id='typing' autofocus oninput=\"fetch('/typing-leak')\">",
+                        "/typing-frame" => "<iframe id='typing-frame' src='/typing-start'></iframe>",
                         "/pause" => "<button id='pause-a' onclick=\"fetch('/pause-a')\">First</button><button id='pause-b' onclick=\"fetch('/pause-b')\">Second</button>",
                         "/value" => "fixture-api-secret-" + Count(path),
                         "/download" => "fixture-download",

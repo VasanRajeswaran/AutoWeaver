@@ -42,6 +42,7 @@ public static class TargetMatch
 
     /// <summary>Background, without the accessibility library: (hints JSON) → { status: unique|ambiguous|none, selector, score, second, candidates, reasons }.</summary>
     public static readonly string MatchCall = "s => (" + Engine + ")().match(JSON.parse(s))";
+    public static string InstalledAvailable => InstalledMatch.Replace(".match(JSON.parse(s))", ".available(JSON.parse(s))", StringComparison.Ordinal);
     /// <summary>Background: (element, hints JSON) → null when the element fits the recorded hints, else the contradiction.</summary>
     public static readonly string ContradictsCall = "(e, s) => (" + Engine + ")().contradicts(e, JSON.parse(s))";
     /// <summary>Background: (hints JSON) → the scroll area that holds the recorded item's list (a virtualised list), or null.</summary>
@@ -74,9 +75,15 @@ public static class TargetMatch
     /// <summary>The recorded hints as the page-side engine reads them (camelCase), with the step's sensitivity; null without hints.</summary>
     public static string? HintsJson(Models.WorkflowStep step)
     {
+        QuestionMatching.Validate(step);
         if (step.Hints == null) return null;
         var node = JsonSerializer.SerializeToNode(step.Hints, HintsOptions) as System.Text.Json.Nodes.JsonObject ?? new System.Text.Json.Nodes.JsonObject();
         node["sensitive"] = step.Sensitive;
+        if (step.Question != null)
+        {
+            node["questionPattern"] = JsonSerializer.SerializeToNode(step.Question, HintsOptions);
+            node["questionPattern"]!["source"] = QuestionMatching.Source(step);
+        }
         return node.ToJsonString();
     }
 
@@ -222,9 +229,10 @@ public static class TargetMatch
     return Array.from(container.querySelectorAll(key), fullText);
   }
   // The groups (questions) whose key reads the recorded text.
-  function scopesFor(root, w) {
+  function scopesFor(root, w, h) {
     const text = clean(w.text);
-    return Array.from(root.querySelectorAll(w.item)).filter(s => keyText(s, w.key).includes(text));
+    return Array.from(root.querySelectorAll(w.item)).filter(s => h?.questionPattern
+      ? questionMatches(questionName(s, h), h.questionPattern) : keyText(s, w.key).includes(text));
   }
   // The item's containers: in the whole root, or inside the recorded group (relative to it).
   function containersIn(root, spec) {
@@ -297,7 +305,9 @@ public static class TargetMatch
     for (let node = el.parentElement || el.getRootNode()?.host, steps = 0; isElement(node) && steps < 60 && regions.length < 3; steps++) {
       if (node.matches(regionSelector)) {
         const named = node.getAttribute('aria-label') || node.querySelector?.(':scope > legend, :scope > h1, :scope > h2, :scope > h3, :scope > caption')?.textContent || '';
-        regions.push({ role: node.getAttribute('role') || node.localName, name: clean(named).slice(0, 60) });
+        // Cropping can leave a boundary space. Saved region names are cleaned when read; clean the cropped live
+        // name identically so legacy recordings keep their question identity without relaxing any comparison.
+        regions.push({ role: node.getAttribute('role') || node.localName, name: clean(clean(named).slice(0, 60)) });
       }
       node = node.parentElement || node.getRootNode()?.host;
     }
@@ -335,15 +345,16 @@ public static class TargetMatch
   function groupOf(el) {
     for (let node = el && el.parentElement, depth = 0; isElement(node) && depth < 16; node = node.parentElement, depth++) {
       if (!node.matches(groupSelector) || !node.querySelector(choiceSelector)) continue;
-      const name = clean(nameOf(node)).slice(0, 120);
-      if (name) return { el: node, role: node.getAttribute('role') || node.localName, name };
+      const fullName = clean(nameOf(node));
+      const name = clean(fullName.slice(0, 120));
+      if (name) return { el: node, role: node.getAttribute('role') || node.localName, name, fullName };
     }
     return null;
   }
   // The repeated item (card, row) an element sits in, for the recorded item identity: null when it is in none of them.
   // With a recorded group (within), the item's containers are those inside any such group, and inScope says whether the
   // element's group is the recorded one. The containers are looked up once per page root for one match, not once per candidate.
-  function itemOf(el, spec, ctx) {
+  function itemOf(el, spec, ctx, h) {
     const root = el.getRootNode();
     let entry = ctx?.items.get(root);
     if (!entry) {
@@ -351,7 +362,7 @@ public static class TargetMatch
       try {
         if (validWithin(spec.within)) {
           const all = Array.from(root.querySelectorAll(spec.within.item));
-          entry.scopes = scopesFor(root, spec.within);
+          entry.scopes = scopesFor(root, spec.within, h);
           for (const scope of all) for (const c of scope.querySelectorAll(spec.item)) entry.containers.add(c);
         } else for (const c of root.querySelectorAll(spec.item)) entry.containers.add(c);
       } catch (_) { entry.containers = new Set(); }
@@ -364,13 +375,77 @@ public static class TargetMatch
   // The recorded group, or for steps recorded before 0.20.6 the named fieldset among the recorded regions; and the
   // candidate's own, compared alike (the accessible name, or the region name a fieldset's legend gives).
   function recordedGroup(h) {
-    if (h.group && clean(h.group.name)) return { name: clean(h.group.name).slice(0, 120), legacy: false };
+    if (h.questionPattern) return { name: clean(h.questionPattern.pattern), legacy: false, template: true };
+    if (h.group && clean(h.group.name)) return { name: clean(clean(h.group.name).slice(0, 120)), legacy: false };
     const region = Array.isArray(h.regions) ? h.regions.find(r => r && r.role === 'fieldset' && clean(r.name)) : null;
     return region ? { name: clean(region.name), legacy: true } : null;
   }
   function groupNameOf(el, legacy) {
     if (!legacy) return groupOf(el)?.name || '';
     return regionsOf(el).find(r => r.role === 'fieldset' && r.name)?.name || '';
+  }
+  // A user-defined slot is literal on both sides, bounded and never applied to the answer itself.
+  function questionMatches(actual, rule) {
+    if (!rule || typeof rule.pattern !== 'string') return false;
+    const pattern = clean(rule.pattern), text = clean(actual), marker = '$IGNORE$', at = pattern.indexOf(marker);
+    if (pattern.length < 3 || pattern.length > 1000) return false;
+    if (at < 0) return rule.prefix ? text.startsWith(pattern) : text === pattern;
+    if (at < 3 || pattern.indexOf(marker, at + marker.length) >= 0 || pattern.length - at - marker.length < 3 || pattern.length - marker.length < 12) return false;
+    const before = pattern.slice(0, at), after = pattern.slice(at + marker.length);
+    if (!text.startsWith(before)) return false;
+    for (let size = 1; size <= 120 && at + size <= text.length; size++) {
+      if (!text.slice(at, at + size).trim()) continue;
+      const rest = text.slice(at + size);
+      if (rule.prefix ? rest.startsWith(after) : rest === after) return true;
+    }
+    return false;
+  }
+  // One recorded representation, never "whichever name happens to match". Legacy fieldset regions used raw
+  // legend text; item scopes used keyText; modern full questions used the accessible-name algorithm.
+  function questionSource(h) {
+    return h?.questionPattern?.source || (h?.question ? h.questionSource || 'accessible' : validWithin(h?.item?.within) ? 'scope' : h?.group?.name ? 'accessible' : h?.regions?.some(r => r.role === 'fieldset' && r.name) ? 'region' : 'accessible');
+  }
+  function questionName(node, h) {
+    const source = questionSource(h);
+    if (source === 'region') return clean(node.getAttribute('aria-label') || node.querySelector?.(':scope > legend, :scope > h1, :scope > h2, :scope > h3, :scope > caption')?.textContent || '');
+    if (source === 'scope') {
+      if (!validWithin(h?.item?.within)) return '';
+      const names = keyText(node, h.item.within.key).filter(Boolean);
+      return names.length === 1 ? names[0] : '';
+    }
+    return source === 'accessible' || source === 'control-name' ? clean(nameOf(node)) : '';
+  }
+  function questionGroup(el, h) {
+    const source = questionSource(h);
+    if (source === 'control-name') { const name = questionName(el, h); return name ? { el, name } : null; }
+    if (!['accessible', 'region', 'scope'].includes(source)) return null;
+    for (let node = el?.parentElement || el?.getRootNode()?.host, depth = 0; isElement(node) && depth < 60; node = node.parentElement || node.getRootNode()?.host, depth++) {
+      if (source === 'scope') {
+        try { if (!validWithin(h?.item?.within) || !Array.from(node.getRootNode().querySelectorAll(h.item.within.item)).includes(node)) continue; }
+        catch (_) { return null; }
+      } else if (!node.matches(source === 'region' ? 'fieldset' : groupSelector)) continue;
+      const name = questionName(node, h);
+      if (name) return { el: node, name };
+    }
+    return null;
+  }
+  function questionMismatch(el, h) {
+    const group = questionGroup(el, h), source = questionSource(h);
+    if (!group) return 'recorded question source unavailable (' + source + ')';
+    const pattern = clean(h.questionPattern.pattern), at = pattern.indexOf('$IGNORE$');
+    if (at >= 0 && !group.name.startsWith(pattern.slice(0, at))) return 'fixed question opening differs (' + source + ' text)';
+    return at >= 0 ? 'fixed question ending differs or ignored phrase exceeds its bound (' + source + ' text)' : 'question text differs (' + source + ' text)';
+  }
+  function isQuestionLabel(value, h) {
+    const label = clean(value);
+    if (!label || !h.questionPattern) return false;
+    const names = [h.question, h.group?.name, ...(h.regions || []).filter(r => r.role === 'fieldset').map(r => r.name)].map(clean).filter(Boolean);
+    return names.some(name => label === name || label.length === 120 && name.startsWith(label));
+  }
+  function scoreQuestionLabel(kind, actual, recorded, h, hit, miss, out) {
+    if (isQuestionLabel(recorded, h) && questionMatches(actual, h.questionPattern)) {
+      out.total += hit; out.identity = true; out.reasons.push(kind + ' matches the explicit question rule');
+    } else scoreText(kind, actual.slice(0, 120), recorded, hit, miss, out);
   }
   // ---------------------------------------------------------------- the pure parts of scoring
   // Recorded text against the element's: 'same' (ignoring case and spacing), 'numbers' (the same once numbers are set
@@ -449,7 +524,7 @@ public static class TargetMatch
     if (h.item && h.item.item && h.item.text) {
       // Compared exactly: the item's text is its identity (Item 57 is not Item 58), and so is its group's (0.20.6): the same
       // answer in another question is another item.
-      const found = itemOf(el, h.item, ctx);
+      const found = itemOf(el, h.item, ctx, h);
       if (found) {
         if (!keyText(found.container, h.item.key).includes(clean(h.item.text))) { out.total -= 5; out.against.push('another item'); }
         else if (!found.inScope) { out.total -= 5; out.against.push('the same item in another group'); }
@@ -457,7 +532,7 @@ public static class TargetMatch
       } else out.total -= 1;
     }
     scoreText('text', textOf(el), h.text, 2.5, 1.5, out);
-    scoreText('label', labelOf(el).slice(0, 120), h.label, 2.5, 1, out);
+    scoreQuestionLabel('label', labelOf(el), h.label, h, 2.5, 1, out);
     if (Array.isArray(h.classes) && h.classes.length) {
       const shared = h.classes.filter(c => el.classList.contains(c)).length;
       if (shared) { out.total += Math.min(1.5, shared * 0.5); out.reasons.push(shared + ' class' + (shared > 1 ? 'es' : '')); }
@@ -471,7 +546,7 @@ public static class TargetMatch
     return out;
   }
   // The accessible name is the costliest question: asked only of candidates it can still make relevant.
-  function nameScore(el, h, out) { scoreText('name', nameOf(el).slice(0, 120), h.name, 2.5, 1, out); }
+  function nameScore(el, h, out) { scoreQuestionLabel('name', nameOf(el), h.name, h, 2.5, 1, out); }
   // The group (question) the target was in (0.20.6): strong supporting evidence, never identity on its own (another
   // answer of the same question shares it). The same answer text in another question loses clearly. Asked, like the
   // name, only of candidates it can still make relevant. Without a recorded group: no change at all.
@@ -479,6 +554,12 @@ public static class TargetMatch
   function groupScore(el, h, out) {
     const recorded = recordedGroup(h);
     if (!recorded) return;
+    if (recorded.template) {
+      const group = questionGroup(el, h);
+      if (group && questionMatches(group.name, h.questionPattern)) { out.total += GROUP_HIT; out.reasons.push('explicit question template matched using ' + questionSource(h) + ' text (ignored wording redacted)'); }
+      else { out.total -= 100; out.identity = false; out.against.push(questionMismatch(el, h)); }
+      return;
+    }
     const mine = groupNameOf(el, recorded.legacy);
     if (!mine) return;
     if (mine === recorded.name) { out.total += GROUP_HIT; out.reasons.push('in group "' + recorded.name.slice(0, 40) + '"'); return; }
@@ -508,7 +589,7 @@ public static class TargetMatch
     if (h.tag && el.localName !== h.tag && !(h.role && roleOf(el) === h.role)) return false;
     return rendered(el) && !(sensitive(el) && !h.sensitive);
   }
-  function match(h) {
+  function match(h, availability = false) {
     if (!h || typeof h !== 'object') return { status: 'none', count: 0, candidates: 0, reasons: ['no recorded hints'] };
     const ctx = context();
     const scored = [];
@@ -526,7 +607,7 @@ public static class TargetMatch
       const top = scored.reduce((m, s) => Math.max(m, s.score), -Infinity);
       const floor = Math.max(ACCEPT - MARGIN, top - drop - MARGIN) - gain;
       for (const s of scored) {
-        if (s.score < floor) continue;
+        if (s.score < floor && !h.questionPattern) continue;
         const out = { total: s.score, identity: s.identity, reasons: s.reasons, against: s.against };
         if (h.name) nameScore(s.el, h, out);
         if (grouped) groupScore(s.el, h, out);
@@ -537,8 +618,21 @@ public static class TargetMatch
       s.score = Math.round(s.score * 100) / 100;   // the same decision for the same page, without float noise
       if (s.score >= ACCEPT - MARGIN) s.doubt = doubtful(s.el);
     }
+    if (h.questionPattern) {
+      const groups = new Set(scored.filter(s => !s.doubt && s.identity && s.score >= ACCEPT && questionMatches(questionGroup(s.el, h)?.name, h.questionPattern)).map(s => questionGroup(s.el, h)?.el));
+      if (groups.size > 1) return { status: 'ambiguous', count: groups.size, candidates: scored.length, score: 0, second: 0, reasons: ['The question template and target fit more than one question. Narrow the ignored wording.'] };
+    }
     const result = decide(scored);
-    if (result.status === 'unique') result.selector = cssFor(result.best);
+    if (result.status === 'unique') {
+      result.selector = cssFor(result.best);
+      if (availability) {
+        const el = result.best;
+        const label = el.closest('label');
+        result.enabled = !el.matches(':disabled') && !label?.control?.disabled;
+        for (let p = el; p; p = p.parentElement || p.getRootNode?.().host)
+          if (p.hasAttribute('inert') || p.getAttribute('aria-disabled') === 'true') result.enabled = false;
+      }
+    }
     delete result.best;
     return result;
   }
@@ -548,21 +642,22 @@ public static class TargetMatch
     const decisive = [];
     // The item identity is compared exactly (Item 57 is not Item 58).
     if (h.item && h.item.item && h.item.text) {
-      const found = itemOf(el, h.item, null);
+      const found = itemOf(el, h.item, null, h);
       if (found && !keyText(found.container, h.item.key).includes(clean(h.item.text))) decisive.push('another item than "' + clean(h.item.text) + '"');
       else if (found && !found.inScope) decisive.push('"' + clean(h.item.text) + '" of another group');
     }
     // Another group (question) than the recorded one (0.20.6; a named fieldset among the regions of older steps).
     const group = recordedGroup(h);
     if (group) {
-      const mine = groupNameOf(el, group.legacy);
-      if (mine && mine !== group.name) decisive.push('group "' + mine.slice(0, 40) + '"');
+      const mine = group.template ? questionGroup(el, h)?.name : groupNameOf(el, group.legacy);
+      if (group.template ? !questionMatches(mine, h.questionPattern) : mine && mine !== group.name)
+        decisive.push(group.template ? questionMismatch(el, h) : 'group "' + mine.slice(0, 40) + '"');
     }
     // Counters, prices and dates in a caption change between visits: text that differs only in its numbers does not
     // contradict. The accessible name only scores (it never contradicts).
     const text = textOf(el), label = labelOf(el).slice(0, 120);
     if (h.text && compareText(text, h.text) === 'other') decisive.push('text "' + text.slice(0, 40) + '"');
-    if (h.label && compareText(label, h.label) === 'other') decisive.push('label "' + label.slice(0, 40) + '"');
+    if (h.label && compareText(label, h.label) === 'other' && !(isQuestionLabel(h.label, h) && questionMatches(labelOf(el), h.questionPattern))) decisive.push('label "' + label.slice(0, 40) + '"');
     return decisive.length ? decisive.join(', ') : null;
   }
   // ---------------------------------------------------------------- the scroll area of a recorded list (virtualised lists)
@@ -638,7 +733,7 @@ public static class TargetMatch
     if (!last.startsWith('item=')) return false;
     try { const spec = parseItem(last); return /:nth-of-type\(/.test(spec.item) || /:nth-of-type\(/.test(spec.target); } catch (_) { return false; }
   }
-  return { parseItem, itemQuery, keyText, fullText, volatileText, groupOf, positionalItem, match, contradicts, score, cssFor, listArea, listScroller, compareText, positionEvidence, decide };
+  return { parseItem, itemQuery, keyText, fullText, volatileText, groupOf, questionGroup, questionMatches, positionalItem, match, available: h => match(h, true), contradicts, score, cssFor, listArea, listScroller, compareText, positionEvidence, decide };
 }
 """;
 }

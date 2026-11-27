@@ -138,7 +138,7 @@ public sealed partial class PlaywrightWorkflowRunner
         {
             ct.ThrowIfCancellationRequested();
             const string script = "e => {e=e||document.scrollingElement;return [e.scrollLeft,e.scrollTop,Math.max(0,e.scrollWidth-e.clientWidth),Math.max(0,e.scrollHeight-e.clientHeight)]}";
-            var offsets = target == null ? await page.EvaluateAsync<double[]>(script, null) : await target.EvaluateAsync<double[]>(script);
+            var offsets = target == null ? await page.EvaluateAsync<double[]>(script, null).WaitAsync(ct) : await target.EvaluateAsync<double[]>(script).WaitAsync(ct);
             var dx = Math.Clamp(step.X, 0, offsets[2]) - offsets[0];
             var dy = Math.Clamp(step.Y, 0, offsets[3]) - offsets[1];
             if (Math.Abs(dx) < 3 && Math.Abs(dy) < 3) return;
@@ -154,19 +154,51 @@ public sealed partial class PlaywrightWorkflowRunner
     /// </summary>
     private async Task TypeTextAsync(IPage page, ILocator? target, string text, double speed, CancellationToken ct, Func<bool>? halted = null)
     {
-        if (target != null) await target.FocusAsync().WaitAsync(ct);
-        if (text.Length > 500) { await page.Keyboard.InsertTextAsync(text).WaitAsync(ct); return; }
-        string? previous = null;
-        foreach (var rune in text.EnumerateRunes())
+        var owner = page.MainFrame;
+        if (target != null)
+        {
+            var handle = await target.ElementHandleAsync().WaitAsync(ct);
+            if (handle != null)
+            {
+                try { owner = await handle.OwnerFrameAsync().WaitAsync(ct) ?? owner; }
+                finally { await handle.DisposeAsync(); }
+            }
+        }
+        var navigated = false;
+        EventHandler<IFrame> navigation = (_, frame) => { if (frame == owner || frame == page.MainFrame) navigated = true; };
+        bool StopTyping()
         {
             ct.ThrowIfCancellationRequested();
-            if (halted?.Invoke() == true) return; // The page navigated (auto-submit): never type into the next page.
-            var next = rune.ToString();
-            await Task.Delay(_rhythm.KeyDelay(previous, next, speed), ct);
-            if (target != null && !await target.EvaluateAsync<bool>("e => { const a = e.getRootNode().activeElement || document.activeElement; return a === e || e.contains(a); }").WaitAsync(ct))
-                await target.FocusAsync().WaitAsync(ct);
-            await page.Keyboard.InsertTextAsync(next).WaitAsync(ct);
-            previous = next;
+            if (halted?.Invoke() == true) return true; // Fill caller verifies the recorded destination.
+            if (navigated) throw new InvalidOperationException("The target page or frame navigated during typing. No further text was sent; the input was not repeated.");
+            return false;
         }
+        page.FrameNavigated += navigation;
+        try
+        {
+            if (StopTyping()) return;
+            if (target != null) await target.FocusAsync().WaitAsync(ct);
+            if (StopTyping()) return;
+            if (text.Length > 500) { await page.Keyboard.InsertTextAsync(text).WaitAsync(ct); return; }
+            string? previous = null;
+            foreach (var rune in text.EnumerateRunes())
+            {
+                if (StopTyping()) return;
+                var next = rune.ToString();
+                await Task.Delay(_rhythm.KeyDelay(previous, next, speed), ct);
+                if (StopTyping()) return;
+                if (target != null && !await target.EvaluateAsync<bool>("e => { const a = e.getRootNode().activeElement || document.activeElement; return a === e || e.contains(a); }").WaitAsync(ct))
+                {
+                    if (StopTyping()) return;
+                    await target.FocusAsync().WaitAsync(ct);
+                }
+                if (StopTyping()) return;
+                await page.Keyboard.InsertTextAsync(next).WaitAsync(ct);
+                previous = next;
+            }
+        }
+        catch (PlaywrightException) when (navigated && !ct.IsCancellationRequested)
+        { if (!StopTyping()) throw; }
+        finally { page.FrameNavigated -= navigation; }
     }
 }

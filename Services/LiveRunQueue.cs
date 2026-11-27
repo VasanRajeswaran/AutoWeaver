@@ -279,6 +279,20 @@ public sealed class LiveRunQueue
         }
     }
 
+    internal void SelectAvailableMember(WorkflowStep placeholder, WorkflowStep selected)
+    {
+        lock (_gate)
+        {
+            if (!ReferenceEquals(_running, placeholder) || !Workflow.Steps.Contains(selected) || !selected.Enabled || _deleted.Contains(selected.Id)
+                || !string.Equals(placeholder.NestId, selected.NestId, StringComparison.OrdinalIgnoreCase))
+                throw new TargetUnavailableException("The available nest changed while its options were being checked. No action was performed.");
+            _choices[placeholder.NestId] = selected.Id;
+            foreach (var other in Workflow.Steps.Where(s => s.Enabled && s != selected && string.Equals(s.NestId, selected.NestId, StringComparison.OrdinalIgnoreCase)))
+                Set(other, StepRunState.Skipped, "Not chosen by available-option selection.");
+            _running = selected; Set(selected, StepRunState.Running);
+        }
+    }
+
     /// <summary>
     /// The step has finished. Completed and Skipped count as done (the walk continues after it); Failed and Cancelled do
     /// not. The step can be deleted from now on. A flow limit reached here propagates (the run stops, as before).
@@ -335,7 +349,13 @@ public sealed class LiveRunQueue
         if (afterId != null)
             for (var i = 0; i < steps.Count; i++)
                 if (string.Equals(steps[i].Id, afterId, StringComparison.OrdinalIgnoreCase)) return i + 1;
-        var at = before == null ? -1 : steps.IndexOf(before);
+        var at = before == null ? -1 : steps.ToList().FindIndex(s => string.Equals(s.Id, before.Id, StringComparison.OrdinalIgnoreCase));
+        // A selected nest member executes at the first enabled member's position, not at its own row.
+        // Repairs must precede that execution slot so the next run performs the fix before the choice.
+        // Resolve by ID as the editor and runner may hold different instances of the same step.
+        if (at >= 0 && before!.NestId.Length > 0)
+            for (var i = 0; i < at; i++)
+                if (steps[i].Enabled && string.Equals(steps[i].NestId, before.NestId, StringComparison.OrdinalIgnoreCase)) { at = i; break; }
         return at >= 0 ? at : steps.Count;
     }
 

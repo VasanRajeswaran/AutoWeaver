@@ -142,6 +142,45 @@ internal sealed class FaultFixtureSite : IAsyncDisposable
             switch (path)
             {
                 case "/page": await Send(200, "text/html; charset=utf-8", Page(Param("mode"))); break;
+                case "/target-compatibility":
+                    var targetMode = Param("mode");
+                    var question = targetMode == "modern" ? new string('Q', 119) + " following words?"
+                        : targetMode == "different-question" ? "An entirely different question?" : MainWindow.TargetCompatibilityQuestion;
+                    var answer = targetMode == "legacy-parks" ? "Car Parks" : "No";
+                    await Send(200, "text/html; charset=utf-8", "<!doctype html><html><body><form><div id='content'><div></div><div></div><div></div><div></div><div><fieldset><legend>" + question
+                        + "</legend><div><div><ul><li>Yes</li><li><div><div><div><div class='cell_cell option_captionContainer' style='padding:20px;border:1px solid black' onclick=\"document.getElementById('result').textContent='clicked';fetch('/api/submit',{method:'POST'})\">"
+                        + "<input type='radio' style='display:none'>" + answer + "</div></div></div></div></li></ul></div></div></fieldset></div></div><div id='result'></div></form></body></html>");
+                    break;
+                case "/available-nest":
+                    var availableMode = Param("mode");
+                    if (availableMode == "frame") { await Send(200, "text/html", "<iframe id='choices' style='width:800px;height:500px' src='/available-nest?mode=normal'></iframe>"); break; }
+                    var availableQuestion = availableMode == "wrong-question" ? "Which shops should be closed?" : "Apart from Alpine, which shops do you use?";
+                    var choicesHtml = "<fieldset><legend>" + availableQuestion + "</legend><button role='checkbox' aria-checked='false' disabled>Birch</button>"
+                        + (availableMode == "none" ? "" : "<button id='cedar' role='checkbox' aria-checked='false' onclick=\"document.getElementById('result').textContent='Cedar';document.getElementById('count').textContent=Number(document.getElementById('count').textContent)+1\"" + (availableMode == "delayed" ? " style='display:none'" : "") + ">Cedar</button>") + "</fieldset>";
+                    if (availableMode == "ambiguous") choicesHtml += choicesHtml.Replace("id='cedar'", "id='cedar2'");
+                    await Send(200, "text/html", "<!doctype html><html><body>" + choicesHtml + "<div id='result'>Waiting</div><div id='count'>0</div>" + (availableMode == "delayed" ? "<script>setTimeout(()=>document.getElementById('cedar').style.display='',1200)</script>" : "") + "</body></html>");
+                    break;
+                case "/question-matching":
+                    var questionMode = Param("mode");
+                    var retailer = questionMode is "exact" or "legacy-required-same" ? "Asda" : "M&amp;S";
+                    var questionText = "Apart from " + retailer + ", which other retailers do you use to buy groceries?";
+                    if (questionMode is "different" or "alternative-wrong" or "different-required") questionText = "Apart from " + retailer + ", which other retailers would you avoid visiting?";
+                    var legendText = questionMode.Contains("required", StringComparison.Ordinal) ? "<span aria-hidden='true'>\ue802Required</span>" + questionText
+                        : questionMode == "legacy-inline" ? "<span>\ue802</span><span>Required</span>" + questionText : questionText;
+                    var choiceText = questionMode == "wrong-answer" ? "Sainsbury's" : "Tesco";
+                    var choiceHtml = "<div><fieldset><legend>" + legendText + "</legend><div><div><ul>" + string.Concat(Enumerable.Repeat("<li>Other</li>", 7))
+                        + "<li><div><div><div><div id='answer' class='cell_cell option_captionContainer' onclick=\"document.getElementById('box').checked=!document.getElementById('box').checked;document.getElementById('result').textContent='clicked';fetch('/api/submit',{method:'POST'})\">"
+                        + choiceText + "</div></div></div></div></li></ul></div></div><input id='box' type='checkbox' aria-label='Tesco' " + (questionMode == "uncheck" ? "checked" : "") + ">"
+                        + "<input id='notes' aria-label='" + (questionMode == "question-label" ? questionText.Replace("'", "&#39;") : "Notes") + "'><select id='retailer' aria-label='Retailer'><option value=''>Choose</option><option>Tesco</option></select><span id='receipt'>Receipt text</span></fieldset></div>";
+                    if (questionMode == "aria-group") choiceHtml = choiceHtml.Replace("<fieldset>", "<div role='group' aria-labelledby='question-title'>").Replace("</fieldset>", "</div>").Replace("<legend>", "<h3 id='question-title'><span aria-hidden='true'>Decorative badge</span>").Replace("</legend>", "</h3>");
+                    if (questionMode == "aria-label") choiceHtml = choiceHtml.Replace("<fieldset>", "<fieldset aria-label='" + questionText + "'>").Replace("<legend>", "<legend><span aria-hidden='true'>Decorative badge</span>");
+                    if (questionMode is "control-label" or "control-label-wrong") choiceHtml = "<label for='notes'>" + (questionMode == "control-label" ? "Contact name" : "Billing name") + " for Orion account</label><input id='notes'>";
+                    if (questionMode == "shadow-boundary") choiceHtml += "<script>const answer=document.querySelector('#answer');const host=document.createElement('div');host.id='shadowHost';answer.replaceWith(host);host.attachShadow({mode:'open'}).append(answer);</script>";
+                    if (questionMode == "nested-frame") choiceHtml = "<iframe id='questionFrame' style='width:100%;height:600px' src='/question-matching?mode=legacy-required'></iframe>";
+                    await Send(200, "text/html; charset=utf-8", "<!doctype html><html><head><style>#answer{padding:12px;border:1px solid black;cursor:pointer}input,select{margin:8px}</style></head><body><form><div id='content'>" + choiceHtml
+                        + (questionMode is "ambiguous" or "ambiguous-required" ? choiceHtml.Replace("M&amp;S", "Waitrose").Replace("id='", "data-original-id='") : "")
+                        + "</div><div id='result'></div></form></body></html>");
+                    break;
                 case "/api-input-page":
                     var inputMode = Param("mode");
                     var field = inputMode == "editable" ? "<div id='api' contenteditable='true' style='border:1px solid black;min-height:40px'></div>"

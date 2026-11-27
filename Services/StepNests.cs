@@ -53,7 +53,8 @@ public static class StepNests
         foreach (var slot in Slots(workflow, steps))
         {
             if (slot.Nest == null) { plan.AddRange(slot.Steps); continue; }
-            var index = choose(workflow, slot.Nest, slot.Steps.Count);
+            // A placeholder preserves the execution slot; no random pick or rotation is consumed before its page exists.
+            var index = slot.Nest.ChooseAvailable ? 0 : choose(workflow, slot.Nest, slot.Steps.Count);
             if (index < 0 || index >= slot.Steps.Count) throw new InvalidOperationException("Nest choice was out of range.");
             var pick = slot.Steps[index];
             chosen?.Invoke(slot.Nest, pick, slot.Steps);

@@ -358,7 +358,7 @@ public sealed class EditWatch : IDisposable
 {
     public static readonly IReadOnlySet<string> DisplayOnly = new HashSet<string>(StringComparer.Ordinal)
     {
-        nameof(WorkflowStep.Status), nameof(WorkflowStep.NestCaption), nameof(WorkflowStep.GroupColor), nameof(WorkflowStep.GroupTint), nameof(WorkflowStep.GroupHeaderTop), nameof(WorkflowStep.GroupHeaderBottom),
+        nameof(WorkflowStep.NestHeader), nameof(WorkflowStep.NestHidden), nameof(WorkflowStep.NestHeaderOnly), nameof(WorkflowStep.NestCollapsed), nameof(WorkflowStep.DisplayLabel), nameof(WorkflowStep.DisplaySummary), nameof(WorkflowStep.Status), nameof(WorkflowStep.NestCaption), nameof(WorkflowStep.GroupColor), nameof(WorkflowStep.GroupTint), nameof(WorkflowStep.GroupHeaderTop), nameof(WorkflowStep.GroupHeaderBottom),
         nameof(WorkflowStep.GroupHeader), nameof(WorkflowStep.HasGroupHeader), nameof(WorkflowStep.GroupHidden), nameof(WorkflowStep.GroupHeaderOnly),
         nameof(WorkflowStep.GroupCollapsed), nameof(WorkflowStep.LogicSummary), nameof(WorkflowStep.Summary), nameof(WorkflowStep.KindDisplay),
         nameof(WorkflowStep.Glyph), nameof(WorkflowStep.IsNested), nameof(WorkflowStep.IsApiValue), nameof(WorkflowStep.SupportsApiValue)

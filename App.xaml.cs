@@ -563,6 +563,52 @@ public partial class App : Application
             }), TaskScheduler.Default);
             return;
         }
+        if (e.Args.Contains("--recent-question-grouping-check"))
+        {
+            ShutdownMode = ShutdownMode.OnExplicitShutdown;
+            var file = System.IO.Path.Combine(AppContext.BaseDirectory, "recent-question-grouping-check.txt");
+            try { Services.RecentQuestionGroupingChecks.Run(file); Shutdown(0); }
+            catch (Exception ex) { System.IO.File.AppendAllText(file, "ERROR " + ex); Shutdown(1); }
+            return;
+        }
+        if (e.Args.Contains("--available-nest-check") || e.Args.Contains("--browser-appearance-check"))
+        {
+            ShutdownMode = ShutdownMode.OnExplicitShutdown;
+            var file = System.IO.Path.Combine(AppContext.BaseDirectory, "available-nest-check.txt");
+            try { await AutoWeaver.MainWindow.CheckAvailableNestsAsync(file, e.Args.Contains("--browser-appearance-check")); Shutdown(System.IO.File.ReadLines(file).Last() == "ALL PASSED" ? 0 : 1); }
+            catch (Exception ex) { System.IO.File.AppendAllText(file, "ERROR " + ex); Shutdown(1); }
+            return;
+        }
+        if (e.Args.Contains("--workflow-integrity-check"))
+        {
+            ShutdownMode = ShutdownMode.OnExplicitShutdown;
+            var file = System.IO.Path.Combine(AppContext.BaseDirectory, "workflow-integrity-check.txt");
+            try { await AutoWeaver.MainWindow.CheckWorkflowIntegrityAsync(file); Shutdown(System.IO.File.ReadLines(file).Last() == "ALL PASSED" ? 0 : 1); }
+            catch (Exception ex) { System.IO.File.AppendAllText(file, "ERROR " + ex); Shutdown(1); }
+            return;
+        }
+        if (e.Args.Contains("--question-matching-check") || e.Args.Contains("--question-editor-check") || e.Args.Contains("--question-source-check"))
+        {
+            ShutdownMode = ShutdownMode.OnExplicitShutdown;
+            var editorOnly = e.Args.Contains("--question-editor-check");
+            var sourceOnly = e.Args.Contains("--question-source-check");
+            var file = System.IO.Path.Combine(AppContext.BaseDirectory, sourceOnly ? "question-source-check.txt" : editorOnly ? "question-editor-check.txt" : "question-matching-check.txt");
+            try { await AutoWeaver.MainWindow.CheckQuestionMatchingAsync(file, editorOnly, sourceOnly); Shutdown(System.IO.File.ReadLines(file).Last().StartsWith("ALL PASSED", StringComparison.Ordinal) ? 0 : 1); }
+            catch (Exception ex) { await System.IO.File.AppendAllTextAsync(file, "ERROR " + ex.Message); Shutdown(1); }
+            return;
+        }
+        if (e.Args.Contains("--target-compatibility-check"))
+        {
+            ShutdownMode = ShutdownMode.OnExplicitShutdown;
+            var file = System.IO.Path.Combine(AppContext.BaseDirectory, "target-compatibility-check.txt");
+            try
+            {
+                await AutoWeaver.MainWindow.CheckTargetCompatibilityAsync(file);
+                Shutdown(System.IO.File.ReadLines(file).Last().StartsWith("ALL PASSED", StringComparison.Ordinal) ? 0 : 1);
+            }
+            catch (Exception ex) { await System.IO.File.AppendAllTextAsync(file, "ERROR " + ex.Message); Shutdown(1); }
+            return;
+        }
         if (e.Args.Contains("--api-input-check"))
         {
             ShutdownMode = ShutdownMode.OnExplicitShutdown;

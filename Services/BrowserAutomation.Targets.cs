@@ -96,6 +96,7 @@ public sealed partial class BrowserAutomation
         var primary = ResolveVariables(step.Selector);
         var selectors = step.Candidates.Select(ResolveVariables).Distinct(StringComparer.Ordinal).ToArray();
         var hints = scored ? TargetMatch.HintsJson(step) ?? "null" : "null";
+        if (step.Question != null) Log?.Invoke("Target question: applying the user-defined question rule; ignored wording is redacted. Target identity and ambiguity checks remain required.");
         var timer = Stopwatch.StartNew();
         // Nothing found yet: the matcher is asked only after a short wait (a page still rendering), and the page is
         // scrolled to load more of it, as ResolveTargetAsync does.

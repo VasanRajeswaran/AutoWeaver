@@ -114,7 +114,8 @@ public sealed partial class BrowserAutomation
     // ---------------------------------------------------------------- the run's instruction overlay
 
     /// <summary>The text of the overlay shown in the page's bottom-right corner while a Studio run is running or paused.</summary>
-    public const string RunHintText = "Press Control to play or pause, or press Alt to record a step here.";
+    public const string RunHintText = "CTRL pause / resume  ·  ALT record here";
+    public event Action<bool>? RunHintChanged;
     private bool _runHint;
     public bool RunHintVisible => _runHint;
 
@@ -122,39 +123,19 @@ public sealed partial class BrowserAutomation
     /// Shows or hides the run's instruction overlay. It is part of the recorder's own overlay (click-through, ignored by
     /// target matching, page outlines and recording), set again on every new document, and hidden for screenshots.
     /// </summary>
-    public async Task SetRunHintAsync(bool visible)
+    public Task SetRunHintAsync(bool visible)
     {
-        if (_runHint == visible) return;
+        if (_runHint == visible) return Task.CompletedTask;
         _runHint = visible;
-        if (_browser.SafeCore() is not { } core || _recorderScript.Length == 0) return;
-        try
-        {
-            await core.GuardedScriptAsync(HintScript(visible));
-            await InstallBootstrapAsync();
-        }
-        catch (Exception) { /* The page or browser is closing; the next document gets the state from the bootstrap. */ }
+        RunHintChanged?.Invoke(visible);
+        return Task.CompletedTask;
     }
 
-    // The recorder holds the same text (recorder.js runHintText): a page can never put its own words in the overlay.
-    private static string HintScript(bool visible) => $"window.__autoweaverHint?.({(visible ? "true" : "false")});";
-    /// <summary>Added to the recorder bootstrap, so a new document shows the overlay while the run goes.</summary>
-    private string RunHintBootstrap => _runHint ? "\n" + HintScript(true) : "";
+    // The hint is native app chrome. It never enters the document, including after navigation.
+    private string RunHintBootstrap => "";
 
     /// <summary>Runs a screenshot without the run's overlay in it.</summary>
-    private async Task WithoutRunHintAsync(Func<Task> capture)
-    {
-        var hide = _runHint && _browser.SafeCore() != null;
-        if (hide)
-        {
-            try { await _browser.LiveCore().GuardedScriptAsync(HintScript(false)); await Task.Delay(40); }
-            catch (Exception) { hide = false; }
-        }
-        try { await capture(); }
-        finally
-        {
-            if (hide && _runHint) { try { await _browser.LiveCore().GuardedScriptAsync(HintScript(true)); } catch (Exception) { /* closing */ } }
-        }
-    }
+    private static Task WithoutRunHintAsync(Func<Task> capture) => capture();
 
     private Task CapturePreviewWithoutHintAsync(Stream output) =>
         WithoutRunHintAsync(() => _browser.LiveCore().CapturePreviewAsync(CoreWebView2CapturePreviewImageFormat.Png, output));

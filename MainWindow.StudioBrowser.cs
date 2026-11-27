@@ -209,9 +209,9 @@ public partial class MainWindow
         var (text, detail) = state switch
         {
             BrowserLifecycleState.Starting => ("Starting the browser", "Your page opens in a moment."),
-            BrowserLifecycleState.Stopping => ("Releasing the browser", ""),
+            BrowserLifecycleState.Stopping => ("", ""),
             BrowserLifecycleState.Faulted => ("The browser could not start", _studioLifecycle.LastFault ?? ""),
-            _ => ("The web is your playground.", ""),
+            _ => ("", ""),
         };
         if (PlaceholderLogo.Source == null)
         {

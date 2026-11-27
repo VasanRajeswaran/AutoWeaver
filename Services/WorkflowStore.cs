@@ -98,6 +98,7 @@ public sealed partial class WorkflowStore
     {
         var collapsed = workflow.Groups.Where(g => g.Collapsed).Select(g => g.Id).ToHashSet(StringComparer.OrdinalIgnoreCase);
         foreach (var group in stored.Groups) group.Collapsed = collapsed.Contains(group.Id);
+        foreach (var nest in stored.Nests) if (workflow.Nests.FirstOrDefault(n => n.Id == nest.Id) is { } current) nest.Collapsed = current.Collapsed;
         stored.Editor = workflow.Editor;
     });
 
@@ -282,6 +283,7 @@ public sealed partial class WorkflowStore
             if (step.Kind is null || !SupportedKinds.Contains(step.Kind))
                 throw new InvalidDataException(prefix + "unrecognized action kind.");
             ActionSafety.Validate(step, prefix);
+            QuestionMatching.Validate(step);
             if (step.NestId is null || step.NestId.Length > 0 && (!Guid.TryParse(step.NestId, out var memberOf) || !nestIds.Contains(memberOf.ToString("N"))))
                 throw new InvalidDataException(prefix + "belongs to a randomized nest that does not exist.");
             if (step.GroupId is null || step.GroupId.Length > 0 && (!Guid.TryParse(step.GroupId, out var inGroup) || !groupIds.Contains(inGroup.ToString("N"))))
@@ -323,6 +325,7 @@ public sealed partial class WorkflowStore
                 previousTime = point.T;
             }
         }
+        foreach (var nest in workflow.Nests) AvailableNestSelection.Validate(workflow, nest);
     }
 
     /// <summary>Every workflow is written in the current format (4 from 0.20.2; before, 2 or 3 depending on the features used).</summary>

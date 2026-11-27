@@ -12,7 +12,7 @@
     <Copyright>Copyright © Vasan Rajeswaran Code Labs</Copyright>
     <ApplicationIcon>Assets\AutoWeaver.ico</ApplicationIcon>
     <RootNamespace>AutoWeaver</RootNamespace>
-    <Version>0.20.7</Version>
+    <Version>0.20.16</Version>
     <DefaultItemExcludes>$(DefaultItemExcludes);focus-android-main\**</DefaultItemExcludes>
   </PropertyGroup>
   <ItemGroup>

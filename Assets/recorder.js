@@ -33,6 +33,7 @@
   let lastHoverSelector = '', overlay = null, inspectorTarget = null;
   let scrollGesture = null, dragGesture = null;
   let apiContextElement = null, apiContextId = 0, apiContextTime = 0, apiContextTakenId = 0;
+  let questionContext = null, questionContextId = 0;
   // One spell of typing is one step. pendingFillMeta describes the buffered fill,
   // lastFill is the field of the most recent step when that step was a fill, and
   // recordedFills remembers what each field's recorded step already says.
@@ -607,10 +608,12 @@
     if (!choice.error && choice.count === 1 && choice.selector) {
       // An item= selector that still names a position (0.20.5 alike rows in a structure without stable names, such as the
       // fifth question's answers) is checked like a positional one (0.20.6).
-      if (!targets || choice.selector !== primary || !(hints?.positional || targets.positionalItem(primary))) return { ...choice, via: 'selector' };
-      const element = safeQuery(primary).elements[0];
+      const question = hints?.questionPattern || hints?.group?.name || hints?.regions?.some(r => r.role === 'fieldset' && r.name);
+      if (!targets || !(question || choice.selector !== primary || hints?.positional || targets.positionalItem(choice.selector))) return { ...choice, via: 'selector' };
+      const element = safeQuery(choice.selector).elements[0];
       const contradiction = element ? targets.contradicts(element, hints) : null;
-      if (!contradiction) return { ...choice, via: 'selector' };
+      if (!contradiction && !hints?.questionPattern) return { ...choice, via: 'selector' };
+      if (hints?.questionPattern) score = true; // Even a unique positional selector cannot disambiguate a broad template.
       if (!hints || !score) return { selector: '', count: 0, error: '', via: 'contradicted', reasons: ['the element at the recorded position has ' + contradiction] };
     }
     const ambiguous = choice.count > 1;
@@ -726,7 +729,15 @@
       // 0.20.6: the named group (a survey question) around a radio button or checkbox answer: replay tells the same answer
       // text in two questions apart by it.
       const group = targets?.groupOf(element);
-      if (group) hints.group = { role: group.role, name: group.name };
+      if (group) { hints.group = { role: group.role, name: group.name }; hints.question = group.fullName.slice(0, 1000); hints.questionSource = 'accessible'; }
+      else {
+        const question = targets?.questionGroup(element);
+        if (question) { hints.question = question.name.slice(0, 1000); hints.questionSource = 'accessible'; }
+        else if (field && !element.matches('input[type="checkbox"],input[type="radio"],[role="checkbox"],[role="radio"]')) {
+          const name = controlName(element);
+          if (name) { hints.question = clean(name).slice(0, 1000); hints.questionSource = 'control-name'; }
+        }
+      }
     }
     let depth = 0;
     for (let node = element.parentElement || element.getRootNode()?.host, steps = 0; node instanceof Element && steps < 60 && hints.regions.length < 3; steps++) {
@@ -909,6 +920,7 @@
     if (recording === !!value) return;
     if (!value) flush();
     recording = !!value;
+    questionContext = null;
     apiContextElement = null;
     pendingFill = pendingScroll = pendingFillMeta = lastFill = null;
     pendingMultilineEnter = null;
@@ -1092,7 +1104,7 @@
     return { count: 1, matches, error: '' };
   }
 
-  function resolve(selector, allowLabel = true, autoScroll = true) {
+  function resolve(selector, allowLabel = true, autoScroll = true, aim = null) {
     if (!selector) return { count: 1, visible: true, enabled: true, obscured: false, x: innerWidth / 2, y: innerHeight / 2, tag: 'window', type: '', scrollX, scrollY, scrollWidth: document.documentElement.scrollWidth, scrollHeight: document.documentElement.scrollHeight, clientWidth: innerWidth, clientHeight: innerHeight };
     const { elements, error } = safeQuery(selector);
     if (error) return { count: 0, error, visible: false, enabled: false, obscured: false, x: 0, y: 0 };
@@ -1132,7 +1144,12 @@
         const centre = { x: (left + right) / 2, y: (top + bottom) / 2 };
         fallback ||= centre;
         const insetX = Math.min(3, (right - left) / 4), insetY = Math.min(3, (bottom - top) / 4);
-        const points = [centre,
+        // Keep the same fractional aim through movement and layout rechecks.
+        // Only accept it if the existing deep hit test proves it belongs to this target.
+        const aimed = aim && Number.isFinite(aim.x) && Number.isFinite(aim.y)
+          ? { x: left + (right - left) * Math.max(.25, Math.min(.75, aim.x)),
+              y: top + (bottom - top) * Math.max(.25, Math.min(.75, aim.y)) } : centre;
+        const points = [aimed, centre,
           { x: left + insetX, y: centre.y }, { x: right - insetX, y: centre.y },
           { x: centre.x, y: top + insetY }, { x: centre.x, y: bottom - insetY },
           { x: left + insetX, y: top + insetY }, { x: right - insetX, y: top + insetY },
@@ -1176,7 +1193,7 @@
         && (!result.visible || result.obscured)) {
       for (const label of Array.from(element.labels || [])) {
         if (label.control !== element) continue;
-        const surface = resolve(selectorFor(label), false, autoScroll);
+        const surface = resolve(selectorFor(label), false, autoScroll, aim);
         if (!surface.visible || !surface.enabled || surface.obscured) continue;
         const hit = hitAt(surface.x, surface.y);
         const interactiveChild = hit?.closest('a[href],button,input,select,textarea,[contenteditable="true"]');
@@ -1238,7 +1255,17 @@
     const results = (Array.isArray(items) ? items : []).slice(0, 16).map(item => {
       try {
         if (!item || typeof item.primary !== 'string') return { ready: false };
-        const choice = chooseSelector(item.primary, Array.isArray(item.alternatives) ? item.alternatives : []);
+        if (Array.isArray(item.frames) && item.frames.length) {
+          let child = window;
+          for (const selector of item.frames) {
+            const frames = child.document.querySelectorAll(selector);
+            if (frames.length !== 1 || !frames[0].contentWindow) return { ready: false };
+            child = frames[0].contentWindow;
+            if (child.document.readyState === 'loading') return { ready: false };
+          }
+          return child.__autoweaver?.probe([{ ...item, frames: [] }])?.results?.[0] || { ready: false };
+        }
+        const choice = findTarget(item.primary, Array.isArray(item.alternatives) ? item.alternatives : [], item.hints || null, true);
         if (choice.error || choice.count !== 1 || !choice.selector) return { ready: false };
         if (!verify(choice.selector, 'destination', '').matches) return { ready: false };
         if (item.mode !== 'actionable') return { ready: true };
@@ -1395,7 +1422,8 @@
       const element = inspectorTarget || rawTarget;
       const rect = element.getBoundingClientRect();
       const scrollParent = scrollAncestors(element)[0];
-      send({ type: 'inspect', target: { selector: selectorFor(element), scrollSelector: scrollParent ? selectorFor(scrollParent) : '', label: labelFor(element), tag: element.localName, inputType: element.getAttribute('type') || '', sensitive: sensitive(element), text: sensitive(element) ? '' : clean(element.textContent).slice(0, 500), url: pageUrl(), x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 } });
+      const pickedSelector = selectorFor(element);
+      send({ type: 'inspect', target: { selector: pickedSelector, candidates: candidatesFor(element), hints: safeHints(element, pickedSelector), scrollSelector: scrollParent ? selectorFor(scrollParent) : '', label: labelFor(element), tag: element.localName, inputType: element.getAttribute('type') || '', sensitive: sensitive(element), text: sensitive(element) ? '' : clean(element.textContent).slice(0, 500), url: pageUrl(), x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 } });
       setInspecting(false);
       return;
     }
@@ -1430,12 +1458,14 @@
     bufferFill(eventTarget(event));
   }), true);
   window.addEventListener('contextmenu', guard('contextmenu', event => {
+    if (event.isTrusted) questionContext = recording && !inspecting ? captureQuestionWording(event) : null;
     if (event.isTrusted) {
       apiContextElement = !recording && !inspecting ? apiInput(eventTarget(event)) : null;
       apiContextId++; apiContextTime = performance.now();
     }
     if (inspecting) { event.preventDefault(); event.stopImmediatePropagation(); return; }
     if (!recording || !event.isTrusted) return;
+    if (questionContext) return; // A metadata edit must not record a right-click action.
     const element = interactive(eventTarget(event));
     if (!element) return;
     flushAll();
@@ -1757,30 +1787,44 @@
   // 0.20.6 (live editing): the run's instruction overlay, in the bottom-right corner while a Studio run is running or
   // paused. It lives in the recorder's own overlay (closed shadow root, pointer-events none), so target matching, page
   // outlines and recording ignore it (isOwn); the host hides it for screenshots and sets it again on every new document.
-  let runHint = null, runHintWatch = 0;
-  // The text is fixed here (a page can at most hide or show it, never write its own words in AutoWeaver's overlay).
-  const runHintText = 'Press Control to play or pause, or press Alt to record a step here.';
-  const setRunHint = on => {
-    if (!isTop) return;
-    if (!on) { clearInterval(runHintWatch); runHintWatch = 0; if (runHint) runHint.style.display = 'none'; return; }
-    const show = () => {
-      const o = ensureOverlay();
-      if (!o) return;
-      if (!runHint || runHint.getRootNode() !== o.root) {
-        const style = document.createElement('style');
-        style.textContent = '.runhint{position:fixed;right:12px;bottom:12px;max-width:min(380px,calc(100vw - 24px));padding:7px 11px;border-radius:6px;background:#14243a;color:#fff;border:1px solid #2c4466;font:12px/1.4 "Segoe UI",sans-serif;box-shadow:0 2px 10px #0004;pointer-events:none;user-select:none;white-space:normal}';
-        runHint = document.createElement('div'); runHint.className = 'runhint'; runHint.setAttribute('aria-hidden', 'true');
-        o.root.append(style, runHint);
-      }
-      runHint.textContent = runHintText;
-      runHint.style.display = 'block';
-    };
-    if (document.documentElement) show(); else document.addEventListener('DOMContentLoaded', show, { once: true });
-    // A page that rebuilds its document element drops the overlay: put it back (cheap; only while the run goes).
-    if (!runHintWatch) runHintWatch = setInterval(() => { if (!overlay?.host?.isConnected || runHint?.style.display === 'none') show(); }, 1500);
-  };
-  if (isTop) try { Object.defineProperty(window, '__autoweaverHint', { value: setRunHint, enumerable: false }); } catch (_) { }
-  window.__autoweaver = Object.freeze({ rectOf, findTarget, listScroller: hints => targets ? targets.listScroller(hints) : '', boxOf, readTarget, probe, targetScroll, targetStructure, setRecording, flush: flushAll, flushLocal: flush, pendingSince, recorderStats: () => JSON.parse(JSON.stringify(recorderStats)), setInspecting, resolve, read, verify, apiField, chooseSelector, candidatesFor, scrollInfo, setScroll, smoothIntoView, smoothScrollTo, smoothState, smoothCancel, selectInfo, focus, isFocused, apiContextTarget, takeApiContextTarget, pointer, hidePointer: () => { if (overlay) overlay.pointer.style.display = 'none'; }, selectorFor, armClick, disarmClick, clickState, state: () => ({ recording, inspecting }) });
+  // Run shortcuts are app-owned chrome, outside this document and all browser screenshots.
+  // Only wording in the question's actual naming element is eligible, never an answer or an arbitrary page sentence.
+  function captureQuestionWording(event) {
+    let range, selected = window.getSelection();
+    if (selected && !selected.isCollapsed && selected.rangeCount === 1) range = selected.getRangeAt(0).cloneRange();
+    else {
+      range = document.caretRangeFromPoint?.(event.clientX, event.clientY);
+      if (!range || range.startContainer.nodeType !== 3) return null;
+      const node = range.startContainer, text = node.nodeValue || ''; let start = range.startOffset, end = start;
+      const part = c => !!c && !/[\s,;:?!()]/.test(c);
+      while (start > 0 && part(text[start - 1])) start--;
+      while (end < text.length && part(text[end])) end++;
+      range.setStart(node, start); range.setEnd(node, end);
+    }
+    const node = range.startContainer.nodeType === 1 ? range.startContainer : range.startContainer.parentElement;
+    const group = targets?.questionGroup(node);
+    if (!group || !group.el.contains(range.endContainer)) return null;
+    const named = [...group.el.children].filter(e => e.matches('legend,h1,h2,h3,h4,h5,h6,[role="heading"]'));
+    for (const id of (group.el.getAttribute('aria-labelledby') || '').split(/\s+/).filter(Boolean)) {
+      const label = group.el.getRootNode().getElementById?.(id); if (label) named.push(label);
+    }
+    if (!named.some(e => e.contains(range.startContainer) && e.contains(range.endContainer))) return null;
+    const wording = clean(range.toString()), original = group.name;
+    if (!wording || wording.length > 120 || original.length > 1000) return null;
+    const at = original.indexOf(wording);
+    if (at < 0 || original.indexOf(wording, at + wording.length) >= 0) return null;
+    const pattern = original.slice(0, at) + '$IGNORE$' + original.slice(at + wording.length);
+    if (!targets.questionMatches(original, { pattern, prefix: false })) return null;
+    return { id: ++questionContextId, group: group.el, original, pattern, time: performance.now() };
+  }
+  function questionContextInfo(id) {
+    const q = questionContext;
+    if (!recording || !q || id != null && id !== q.id || performance.now() - q.time > 30000 || !q.group.isConnected) return null;
+    const now = targets?.questionGroup(q.group.querySelector('legend,h1,h2,h3,h4,h5,h6,[role="heading"],input,button,select,textarea,div'));
+    if (!now || now.el !== q.group || now.name !== q.original) return null;
+    return { id: q.id, original: q.original, pattern: q.pattern, url: pageUrl() };
+  }
+  window.__autoweaver = Object.freeze({ questionContextInfo, rectOf, findTarget, listScroller: hints => targets ? targets.listScroller(hints) : '', boxOf, readTarget, probe, targetScroll, targetStructure, setRecording, flush: flushAll, flushLocal: flush, pendingSince, recorderStats: () => JSON.parse(JSON.stringify(recorderStats)), setInspecting, resolve, read, verify, apiField, chooseSelector, candidatesFor, scrollInfo, setScroll, smoothIntoView, smoothScrollTo, smoothState, smoothCancel, selectInfo, focus, isFocused, apiContextTarget, takeApiContextTarget, pointer, hidePointer: () => { if (overlay) overlay.pointer.style.display = 'none'; }, selectorFor, armClick, disarmClick, clickState, state: () => ({ recording, inspecting }) });
   // A frame that loads while recording or inspecting is on joins in.
   if (!isTop) { try { const s = window.top.__autoweaver?.state?.(); if (s?.recording) setRecording(true); if (s?.inspecting) setInspecting(true); } catch (_) { } }
 })();

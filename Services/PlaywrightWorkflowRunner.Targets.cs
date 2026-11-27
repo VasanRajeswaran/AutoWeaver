@@ -395,10 +395,12 @@ e => {
     private async Task<ILocator> FindByIdentityAsync(IPage page, WorkflowStep step, CancellationToken ct, double speed)
     {
         var hints = TargetMatch.HintsJson(step)!;
+        if (step.Question != null) Log?.Invoke("Target question: applying the user-defined question rule; ignored wording is redacted. Target identity and ambiguity checks remain required.");
         var primarySelector = step.Selector.Length > 0 ? Resolve(step.Selector) : "";
         // An item= selector that still names a position (0.20.5 alike rows without stable names) is checked like a
         // positional selector (0.20.6), as in the Studio (recorder.js findTarget).
-        var positional = step.Hints?.Positional == true || TargetMatch.PositionalItem(primarySelector);
+        var positional = step.Hints?.Positional == true || TargetMatch.PositionalItem(primarySelector)
+            || step.Question != null || QuestionMatching.Recorded(step).Text.Length > 0;
         var primary = primarySelector.Length > 0 ? Locator(page, step.Context, primarySelector) : null;
         var alternatives = step.Candidates.Select(Resolve).Distinct().Where(s => s != primarySelector).Select(s => Locator(page, step.Context, s)).ToArray();
         var watch = Stopwatch.StartNew();
@@ -423,7 +425,7 @@ e => {
                     contradiction = against;
                     match = null;
                 }
-                if (match != null)
+                if (match != null && step.Question == null)
                 {
                     // A hidden recorded element (a responsive layout showing its twin at this size) gives way to a recorded
                     // alternative that names one visible element; otherwise it is used (it may still appear).
@@ -438,6 +440,8 @@ e => {
                 {
                     var locator = await SingleAsync(candidate, "A fallback target is ambiguous; narrow its selector or frame context.", ct);
                     if (locator == null) continue;
+                    if (await locator.EvaluateAsync<string?>(TargetMatch.ContradictsCall, hints).WaitAsync(ct) is { } mismatch)
+                    { contradiction = mismatch; continue; }
                     if (fallback != null)
                     {
                         var first = await fallback.ElementHandleAsync();
@@ -454,12 +458,12 @@ e => {
             }
             catch (InvalidOperationException) { ambiguous = true; fallback = null; }
             if (fallback != null && hiddenPrimary != null && !await fallback.IsVisibleAsync()) fallback = null;
-            if (fallback != null) { Log?.Invoke(hiddenPrimary != null ? "The recorded target is hidden at this window size; its visible twin (a recorded alternative) was used." : "Resolved the target with recorded fallback selectors."); return fallback; }
+            if (fallback != null && step.Question == null) { Log?.Invoke(hiddenPrimary != null ? "The recorded target is hidden at this window size; its visible twin (a recorded alternative) was used." : "Resolved the target with recorded fallback selectors."); return fallback; }
             if (hiddenPrimary != null) return hiddenPrimary;
             var elapsed = watch.ElapsedMilliseconds - excluded;
             // The saved selectors are tried on every poll; the whole page is scored at most every ScoreIntervalMs (it reads
             // every candidate, and the page is still rendering what is being waited for). Several matches are scored at once.
-            if (ambiguous || (elapsed >= scoreAfter || discovery.Finished) && watch.ElapsedMilliseconds - scoredAt >= TargetMatch.ScoreIntervalMs)
+            if (ambiguous || (step.Question != null || elapsed >= scoreAfter || discovery.Finished) && watch.ElapsedMilliseconds - scoredAt >= TargetMatch.ScoreIntervalMs)
             {
                 scoredAt = watch.ElapsedMilliseconds;
                 last = await MatchAsync(page, step, hints, ct);

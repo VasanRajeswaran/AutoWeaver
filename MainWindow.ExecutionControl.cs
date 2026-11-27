@@ -43,6 +43,9 @@ public partial class MainWindow
 
     private void InitializeExecutionControl()
     {
+        var hint = new RunShortcutHint(this, BrowserHost, () => _browserSettings.ShowRunShortcutHint);
+        _engine.RunHintChanged += hint.SetVisible;
+        Closed += (_, _) => { _engine.RunHintChanged -= hint.SetVisible; hint.Dispose(); };
         _ = Execution;
         _engine.RunStateChanged += running =>
         {
