@@ -220,6 +220,14 @@ public partial class MainWindow
         }
         var blocked = StepToolBlocked();
         var groupBlocked = blocked;
+        var recordedViewport = RecordedViewport.Infer(_workflow);
+        var adapt = Item("Adapt Viewport", "settings_20_regular",
+            "Use the recorded browser size in background and scheduled runs, independently of the server display. Save the workflow to keep this setting.",
+            ToggleAdaptViewport, blocked ?? (_workflow.AdaptedViewport == null && recordedViewport == null ? "No usable recorded browser size was found. Record a target step first." : null));
+        adapt.IsCheckable = true; adapt.IsChecked = _workflow.AdaptedViewport != null;
+        if ((_workflow.AdaptedViewport ?? recordedViewport) is { } size) adapt.InputGestureText = $"{size.Width} × {size.Height}";
+        menu.Items.Add(adapt);
+        menu.Items.Add(new Separator());
         menu.Items.Add(Item("Auto _Group Steps By Page", "tabs_20_regular",
             "Rebuild page groups from the recorded page changes and refresh their colours, even when already grouped. Actions and nests stay in order; groups used by workflow logic are preserved.",
             () => AutoGroupByPage(null, ""), groupBlocked));
@@ -232,6 +240,32 @@ public partial class MainWindow
         if (_cleanupUndo != null && ReferenceEquals(_cleanupUndoWorkflow, _workflow))
             menu.Items.Add(Item("Undo Clean-_Up", "arrow_previous_20_regular", $"Put back the {_cleanupUndo.Removed} step(s) the last clean-up removed, exactly where they were.", UndoCleanup, blocked));
         return menu;
+    }
+
+    private void ToggleAdaptViewport()
+    {
+        if (StepToolBlocked() != null) return;
+        _workflow.AdaptedViewport = _workflow.AdaptedViewport == null ? RecordedViewport.Infer(_workflow) : null;
+        _dirty = true;
+        Log(_workflow.AdaptedViewport is { } size
+            ? $"Adapt Viewport enabled: {size.Width} × {size.Height} (most frequently recorded browser size). Save the workflow, and update any existing schedule's workflow before running it."
+            : "Adapt Viewport disabled. Background runs use their normal browser size.");
+    }
+
+    private void WarnUnadaptedViewport()
+    {
+        if (_workflow.AdaptedViewport != null || RecordedViewport.Infer(_workflow) is not { } size) return;
+        var dialog = new Window { Owner = this, Title = "Adapt recorded viewport", Width = 490, SizeToContent = SizeToContent.Height,
+            ResizeMode = ResizeMode.NoResize, WindowStartupLocation = WindowStartupLocation.CenterOwner, ShowInTaskbar = false };
+        var content = new StackPanel { Margin = new Thickness(22) };
+        content.Children.Add(new TextBlock { Text = $"This workflow was recorded mostly at {size.Width} × {size.Height}, but its viewport is not adapted. A smaller server display or closing RDP can change the page layout.\n\nUse the recorded size for background and scheduled runs? Save the workflow afterwards to keep the setting.", TextWrapping = TextWrapping.Wrap });
+        var buttons = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0,18,0,0) };
+        var keep = new Button { Content = "Keep current behaviour", Margin = new Thickness(0,0,8,0), IsCancel = true };
+        var apply = new Button { Content = "Adapt now", IsDefault = true };
+        keep.Click += (_,_) => dialog.DialogResult = false;
+        apply.Click += (_,_) => dialog.DialogResult = true;
+        buttons.Children.Add(keep); buttons.Children.Add(apply); content.Children.Add(buttons); dialog.Content = content;
+        if (dialog.ShowDialog() == true) { _workflow.AdaptedViewport = size; _dirty = true; Log($"Adapt Viewport set to {size.Width} × {size.Height}. Save the workflow to keep it."); }
     }
 
     // ---------------------------------------------------------------- Auto Group Steps by Page

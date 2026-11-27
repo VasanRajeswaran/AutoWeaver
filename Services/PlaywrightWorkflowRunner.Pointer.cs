@@ -36,9 +36,13 @@ public sealed partial class PlaywrightWorkflowRunner
         await BringIntoViewAsync(page, target, step, speed, ct);
         box = await target.BoundingBoxAsync().WaitAsync(ct);
         if (box == null) return;
-        var (aimX, aimY) = _rhythm.Aim(box.Width, box.Height);
-        _aims[target] = new Position { X = (float)aimX, Y = (float)aimY };
-        await MovePointerAsync(page, step, box.X + aimX, box.Y + aimY, speed, ct);
+        _aims.Remove(target);
+        var aim = _rhythm.Aim(1, 1);
+        var point = await target.EvaluateAsync<double[]?>(PointerHitPoint.Choose, new[] { aim.X, aim.Y }).WaitAsync(ct);
+        if (point == null) return;
+        // Click positions use the padding box, whereas BoundingBoxAsync includes the border.
+        _aims[target] = new Position { X = (float)point[2], Y = (float)point[3] };
+        await MovePointerAsync(page, step, box.X + point[0], box.Y + point[1], speed, ct);
     }
 
     /// <summary>

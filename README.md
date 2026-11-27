@@ -4,7 +4,7 @@ Copyright © Vasan Rajeswaran Code Labs
 
 AutoWeaver is a Windows browser workflow application built with WPF and .NET 9. It supports recording and editing workflows, live execution through WebView2, background execution through Patchright, scheduled jobs, API-driven inputs, and browser network profiles.
 
-Current source version: **0.20.17**.
+Current source version: **0.20.18**.
 
 ## Build requirements
 
@@ -120,7 +120,7 @@ Application data is stored under `%LocalAppData%\AutoWeaver`. Keep that data sep
 
 Third-party license and source information for bundled components is retained under `Assets\Vendor` and `Assets\Tools`.
 
-## Recording and repair integrity (0.20.17)
+## Recording and repair integrity (0.20.18)
 
 Repair actions precede the execution position of a nested choice. Repair readiness uses the same target identity and question rules as replay, in the candidate's recorded frame. Skipping an obsolete nest disables all its enabled alternatives, so a different random choice cannot revive it on a later run. Skipped steps remain available in the editor.
 
@@ -137,3 +137,5 @@ Each run and repetition receives a fresh input rhythm for pointer curves, safe c
 Recording and page auto-grouping also compare the last two non-scroll actions' exact recorded question context, within an eight-row limit. This supports keeping answers to one question together when the page outline changes. Navigation, submissions, document/frame/tab changes and saved page boundaries take precedence. Truncated questions and edited `$IGNORE$` patterns do not supply this evidence. The rule changes grouping only, not step order or execution matching.
 
 Background sessions use a standard browser user-agent before the first navigation, including default profiles, schedules and retries. The default version comes from the selected browser executable. Saved `HeadlessChrome/` tokens become `Chrome/`; unsupported custom headless identifiers are rejected before launch. VPN routing does not alter this policy.
+
+Use the step editor gear menu → **Adapt Viewport** to save the most frequently recorded browser content size with a workflow. Background and scheduled runs then use that size even when RDP is disconnected; Studio retains its interactive window size. Importing an unadapted workflow with recorded dimensions offers **Adapt now**. Save afterwards; existing schedules with their own saved workflow copy must be updated too. Workflows without recorded dimensions show an explanation instead of guessing a size.

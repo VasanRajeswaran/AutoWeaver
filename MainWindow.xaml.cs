@@ -792,7 +792,7 @@ public partial class MainWindow : Window
             try
             {
                 foreach (var step in _workflow.Steps) step.Status = "";
-                var run = new Workflow { Id = _workflow.Id, Name = _workflow.Name, StartUrl = _workflow.StartUrl, Nests = _workflow.Nests.ToList(), Groups = _workflow.Groups.ToList(), NaturalScrolling = _workflow.NaturalScrolling, ConsolePolicy = _workflow.ConsolePolicy, Steps = new ObservableCollection<WorkflowStep>(steps) };
+                var run = new Workflow { Id = _workflow.Id, Name = _workflow.Name, StartUrl = _workflow.StartUrl, Nests = _workflow.Nests.ToList(), Groups = _workflow.Groups.ToList(), NaturalScrolling = _workflow.NaturalScrolling, AdaptedViewport = _workflow.AdaptedViewport, ConsolePolicy = _workflow.ConsolePolicy, Steps = new ObservableCollection<WorkflowStep>(steps) };
                 _editingRun = run;
                 _runExcludedIds = _workflow.Steps.Where(s => !steps.Contains(s)).Select(s => s.Id).ToHashSet();
                 _engine.LiveEdits = new StudioLiveEdits(this, run);   // edits made during the run reach it at step boundaries
@@ -999,7 +999,7 @@ public partial class MainWindow : Window
         if (!SaveBeforeSwitch()) return;
         var dialog = new OpenFileDialog { Filter = "AutoWeaver workflow (*.json)|*.json" };
         if (dialog.ShowDialog(this) != true) return;
-        try { SetWorkflow(_store.Import(dialog.FileName)); RefreshLibrary(); Log("Workflow imported. Review its steps before running."); }
+        try { SetWorkflow(_store.Import(dialog.FileName)); WarnUnadaptedViewport(); RefreshLibrary(); Log("Workflow imported. Review its steps before running."); }
         catch (Exception ex) { _ = WhatsAppAlerts.NotifyAsync("Cannot import workflow", ex, Log); UiDialog.Show(this, ex.Message, "Cannot import workflow"); }
     }
     private void Export_Click(object sender, RoutedEventArgs e)

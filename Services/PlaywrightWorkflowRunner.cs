@@ -195,8 +195,16 @@ public sealed partial class PlaywrightWorkflowRunner
         using var released = new Breadcrumb("bg: context released");   // disposed after the context block, before the session
         BrowserCrashGuard.Trace("bg: Playwright created");
         ct.ThrowIfCancellationRequested();
-        var context = await LaunchBackgroundContextAsync(playwright, browserDirectory,
-            BackgroundLaunchOptions(settings.ProxyServer, settings.Headless && !settings.ProfileSession, settings.UserAgent), ct);
+        var launchOptions = BackgroundLaunchOptions(settings.ProxyServer, settings.Headless && !settings.ProfileSession, settings.UserAgent);
+        var viewport = settings.ProfileSession ? null : workflow.AdaptedViewport;
+        if (viewport != null)
+        {
+            RecordedViewport.Validate(viewport);
+            launchOptions.ViewportSize = new() { Width = viewport.Width, Height = viewport.Height };
+            launchOptions.ScreenSize = new() { Width = viewport.Width, Height = viewport.Height };
+            Log?.Invoke($"Adapt Viewport: using saved recording size {viewport.Width} × {viewport.Height}; independent of the server/RDP display.");
+        }
+        var context = await LaunchBackgroundContextAsync(playwright, browserDirectory, launchOptions, ct);
         // Stop starts the browser's close at once; the end of the run waits for that same close before the driver stops.
         await using (var closer = new ContextCloser(context, session))
         {
@@ -212,7 +220,7 @@ public sealed partial class PlaywrightWorkflowRunner
                 engine = EngineUpdateService.InstalledDescription, browserVersion = context.Browser?.Version,
                 headless = settings.Headless && !settings.ProfileSession, processSessionId = Process.GetCurrentProcess().SessionId,
                 userInteractive = Environment.UserInteractive, os = System.Runtime.InteropServices.RuntimeInformation.OSDescription,
-                nativeIdentity = string.IsNullOrEmpty(settings.UserAgent), viewportEmulated = false
+                nativeIdentity = string.IsNullOrEmpty(settings.UserAgent), viewportEmulated = viewport != null, adaptedViewport = viewport
             }, new JsonSerializerOptions { WriteIndented = true }), ct);
             if (!settings.ProfileSession) RegisterPage(main);
             using var observerReleased = new Breadcrumb("bg: observer released");

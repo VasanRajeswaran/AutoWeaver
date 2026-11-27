@@ -231,6 +231,7 @@ public sealed partial class WorkflowStore
     public static void Validate(Workflow workflow)
     {
         ArgumentNullException.ThrowIfNull(workflow);
+        RecordedViewport.Validate(workflow.AdaptedViewport);
         if (workflow.Version is < 1 or > FileVersion) throw new InvalidDataException($"Only workflow file formats 1 to {FileVersion} are supported. This file may come from a newer AutoWeaver.");
         ValidateInformation(workflow);
         if (!Guid.TryParse(workflow.Id, out _)) throw new InvalidDataException("Workflow ID must be a GUID.");

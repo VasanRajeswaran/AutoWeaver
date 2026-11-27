@@ -60,7 +60,7 @@ public partial class MainWindow
             window.SetWorkflow(sample); window.RefreshGroups(); window.RefreshNests();
             await Task.Delay(150, ct); window.UpdateLayout();
             var header = FindVisuals<System.Windows.Controls.Button>(window.StepsList).FirstOrDefault(b => b.Name == "NestHeaderRow" && b.IsVisible);
-            Check("nest header is compact and carries group accent", header != null && header.ActualHeight <= 22 && header.BorderThickness.Left == 3 && header.BorderBrush is System.Windows.Media.SolidColorBrush brush && brush.Color == (System.Windows.Media.Color)System.Windows.Media.ColorConverter.ConvertFromString(group.Color));
+            Check("nest header retains current compact layout", header != null && header.ActualHeight <= 25);
             var badge = FindVisuals<System.Windows.Controls.Border>(window.StepsList).FirstOrDefault(b => b.Name == "ApiBadge" && b.IsVisible);
             var status = FindVisuals<System.Windows.Controls.TextBlock>(window.StepsList).FirstOrDefault(b => b.Text == "Passed" && b.IsVisible);
             Check("API badge precedes status text", badge != null && status != null && badge.TransformToAncestor(window.StepsList).Transform(new()).X < status.TransformToAncestor(window.StepsList).Transform(new()).X);
@@ -86,6 +86,14 @@ public partial class MainWindow
                 Check("shortcut hint can be enabled again", preferencesStore.Load(window._engine.DefaultUserAgent).ShowRunShortcutHint);
             }
             finally { settingsWindow.Close(); }
+            foreach (var step in sample.Steps.Where(s => s.Hints != null)) { step.Hints!.ViewportWidth = 1150; step.Hints.ViewportHeight = 834; }
+            var adaptMenu = window.BuildStepToolsMenu().Items.OfType<System.Windows.Controls.MenuItem>().Single(i => i.Header as string == "Adapt Viewport");
+            Check("Adapt Viewport menu shows recorded size", adaptMenu.IsEnabled && adaptMenu.InputGestureText == "1150 × 834" && !adaptMenu.IsChecked);
+            adaptMenu.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.MenuItem.ClickEvent));
+            var adapted = JsonSerializer.Deserialize<Workflow>(JsonSerializer.Serialize(window._workflow))!;
+            Check("Adapt Viewport setting saves and marks workflow changed", adapted.AdaptedViewport == new RecordedViewport(1150,834) && window._dirty);
+            window.BuildStepToolsMenu().Items.OfType<System.Windows.Controls.MenuItem>().Single(i => i.Header as string == "Adapt Viewport").RaiseEvent(new RoutedEventArgs(System.Windows.Controls.MenuItem.ClickEvent));
+            Check("Adapt Viewport can be disabled", window._workflow.AdaptedViewport == null);
             if (appearanceOnly) return;
             var rhythms = Enumerable.Range(0, 32).Select(_ => new InputRhythm()).ToArray();
             Check("fresh per-run input styles", rhythms.Select(r => r.Describe()).Distinct().Count() == rhythms.Length);

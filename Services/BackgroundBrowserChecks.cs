@@ -62,6 +62,22 @@ public static class BackgroundBrowserChecks
             throw new InvalidOperationException("Expected a controlled failure containing: " + expected);
         }
 
+        await Check("Adapt Viewport persists recorded size across background repetitions", async key =>
+        {
+            var flow = Flow(Step("assertText", "#viewport-size", "1150x834"));
+            flow.StartUrl = site.Url + "viewport-check";
+            flow.AdaptedViewport = new(1150, 834);
+            flow = JsonSerializer.Deserialize<Workflow>(JsonSerializer.Serialize(flow))!;
+            await Run(flow, key, options: new() { RepeatCount = 2, UseWindowsCursor = false });
+        });
+
+        await Check("Wrapped caption click uses painted text fragments in small viewport", async key =>
+        {
+            var flow = Flow(Enumerable.Range(0, 8).SelectMany(_ => new[] { Step("click", "#wrapped-caption") }).Append(Step("assertText", "#wrapped-count", "8")).ToArray());
+            flow.StartUrl = site.Url + "wrapped-caption";
+            await Run(flow, key, options: new() { UseWindowsCursor = false, Speed = 5 });
+        });
+
         foreach (var profile in new[] { "default", "saved-headless-chrome", "saved-edge" })
         await Check("Standard user-agent headers for " + profile, async key =>
         {
@@ -639,6 +655,8 @@ public static class BackgroundBrowserChecks
                         "/hidden-duplicate" => HiddenDuplicatePage,
                         "/webrtc" => WebRtcPage,
                         "/glide" => GlidePage,
+                        "/viewport-check" => "<div id='viewport-size'></div><script>document.querySelector('#viewport-size').textContent=innerWidth+'x'+innerHeight</script>",
+                        "/wrapped-caption" => "<style>body{margin:0}.wrap{width:460px;margin:50px;font:24px Arial;line-height:1.6}</style><div class='wrap'><span id='wrapped-caption' onclick=\"document.querySelector('#wrapped-count').textContent=++window.count\">A food donation point where customers can donate long life food to local charities</span></div><div id='wrapped-count'>0</div><script>window.count=0</script>",
                         "/ua-check" => "<iframe src='/ua-child'></iframe><div id='ua-ready'>waiting</div><script>fetch('/ua-fetch').then(()=>{document.querySelector('#ua-ready').textContent='ready'})</script>",
                         "/ua-child" => "<p>Frame loaded</p>",
                         "/typing-start" => "<input id='typing' oninput=\"location.href='/typing-end'\">",

@@ -38,6 +38,8 @@ public sealed class Workflow : ObservableModel
     /// brought into view with the browser's own scrolling and missing content is found with adaptive page scrolls.
     /// </summary>
     public bool NaturalScrolling { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public Services.RecordedViewport? AdaptedViewport { get; set; }
     /// <summary>What a page error during a step does: ignore (the default), warn in the log, or fail the step. Null = ignore.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public Services.Observation.ConsolePolicy? ConsolePolicy { get; set; }
