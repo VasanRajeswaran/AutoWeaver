@@ -64,7 +64,7 @@ public static class WhatsAppAlerts
         catch (Exception)
         {
             // No automatic retry: the service has no idempotency key; a timed-out POST may already have sent.
-            LastStatus = "WhatsApp alert delivery failed or is unconfirmed. Check the network, recipient and broadcast key in Browser & VPN settings.";
+            LastStatus = "WhatsApp alert delivery failed or is unconfirmed. Check the network, recipient and broadcast key in Preferences › Integrations › WhatsApp alerts.";
         }
         log?.Invoke(LastStatus);
         try { Directory.CreateDirectory(DirectoryPath); File.WriteAllText(Path.Combine(DirectoryPath, "last-status.txt"), DateTimeOffset.Now + " " + LastStatus); } catch { }

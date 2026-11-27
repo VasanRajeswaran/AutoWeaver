@@ -83,10 +83,10 @@ public sealed class WeekTimeline : FrameworkElement
             {
                 if (day.Date != date) continue;
                 var lane = 0;
-                for (var i = 0; i < _order.Count; i++) if (string.Equals(_order[i], day.Schedule.WorkflowId, StringComparison.OrdinalIgnoreCase)) { lane = i; break; }
+                for (var i = 0; i < _order.Count; i++) if (string.Equals(_order[i], day.Schedule.Id, StringComparison.OrdinalIgnoreCase)) { lane = i; break; }
                 var y = top + RowPadding + lane * (LaneHeight + LaneGap);
-                var color = ColorFor(_order, day.Schedule.WorkflowId);
-                var dim = _dimOthersThan != null && !string.Equals(_dimOthersThan, day.Schedule.WorkflowId, StringComparison.OrdinalIgnoreCase);
+                var color = ColorFor(_order, day.Schedule.Id);
+                var dim = _dimOthersThan != null && !string.Equals(_dimOthersThan, day.Schedule.Id, StringComparison.OrdinalIgnoreCase);
                 byte Alpha(double strength) => (byte)(255 * strength * (dim ? .35 : 1));
                 if (day.Rule is { Mode: "random" } rule && TimeOnly.TryParseExact(rule.StartTime, "HH:mm", out var start) && TimeOnly.TryParseExact(rule.EndTime, "HH:mm", out var end))
                 {

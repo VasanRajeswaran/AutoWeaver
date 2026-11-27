@@ -32,7 +32,7 @@ public sealed class VersionHistoryWindow : Window
     {
         _body.Children.Clear();
         var record = new ChangeDetectionStore().Load(_workflow.Id, _step.Id);
-        _body.Children.Add(new TextBlock { Text = "Version History", FontSize = 22, FontWeight = FontWeights.SemiBold });
+        _body.Children.Add(UiTheme.PageTitle("Version history"));
         _body.Children.Add(new TextBlock { Text = $"{_workflow.Name} · {_step.Label}. Times are shown in your local time (stored in UTC). Kept on this computer: {new ChangeDetectionStore().PathFor(_workflow.Id, _step.Id)}", Foreground = Muted, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 4, 0, 10) });
         if (record == null || record.History.Count == 0) { _body.Children.Add(new TextBlock { Text = "No observations yet. Run the workflow, or capture a baseline in the step editor." }); return; }
         _body.Children.Add(new TextBlock { Text = record.Baseline is { } b ? $"Original baseline: '{WorkflowVariables.Trim(b.Value)}' ({b.Source}, {b.ObservedAt.ToLocalTime():d MMM yyyy HH:mm})" : "No baseline: the next run sets one.", FontWeight = FontWeights.SemiBold });
@@ -120,7 +120,7 @@ public sealed class WebsiteMonitoringWindow : Window
         Title = "AutoWeaver · Website Monitoring"; Width = 1000; Height = 760; MinWidth = 640; WindowStartupLocation = WindowStartupLocation.CenterOwner;
         var body = new StackPanel();
         Content = new ScrollViewer { Content = body, Padding = new Thickness(22, 18, 22, 18), VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
-        body.Children.Add(new TextBlock { Text = "Website Monitoring", FontSize = 22, FontWeight = FontWeights.SemiBold });
+        body.Children.Add(UiTheme.PageTitle("Website monitoring"));
         body.Children.Add(new TextBlock
         {
             Text = "Page Monitoring, Page Archiving, Report Automation and API Integration in your workflows. Everything is stored on this computer unless a step names an API destination.",

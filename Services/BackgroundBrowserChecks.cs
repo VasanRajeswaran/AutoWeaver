@@ -62,6 +62,27 @@ public static class BackgroundBrowserChecks
             throw new InvalidOperationException("Expected a controlled failure containing: " + expected);
         }
 
+        foreach (var profile in new[] { "default", "saved-headless-chrome", "saved-edge" })
+        await Check("Standard user-agent headers for " + profile, async key =>
+        {
+            var settings = Settings(key);
+            var standard = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36";
+            settings.UserAgent = profile == "default" ? "" : profile == "saved-edge" ? standard + " Edg/158.0.0.0" : standard.Replace("Chrome/", "HeadlessChrome/");
+            var baseline = site.IdentityHeaders.Count;
+            var flow = Flow(Step("assertText", "#ua-ready", "ready")); flow.StartUrl = site.Url + "ua-check";
+            await new PlaywrightWorkflowRunner().RunAsync(flow, new(), settings, ct);
+            var received = site.IdentityHeaders.ToArray().Skip(baseline).ToArray();
+            foreach (var route in new[] { "/ua-check", "/ua-child", "/ua-fetch" })
+            {
+                var request = received.FirstOrDefault(r => r.Path == route);
+                Assert(request.Headers != null && request.Headers.Any(h => h.StartsWith("User-Agent:", StringComparison.OrdinalIgnoreCase)), "No user-agent captured for " + route);
+                Assert(request.Headers!.All(h => !h.Contains("headless", StringComparison.OrdinalIgnoreCase)), "Headless token was sent for " + route);
+                Assert(request.Headers.Any(h => h.Contains("Chrome/")), "Standard Chrome token missing.");
+                if (profile != "default") Assert(request.Headers.Any(h => h.EndsWith(profile == "saved-edge" ? standard + " Edg/158.0.0.0" : standard)), "Saved profile was changed beyond normalisation.");
+            }
+            File.WriteAllText(Path.Combine(root, key + "-headers.json"), JsonSerializer.Serialize(received.Select(r => new { r.Path, r.Headers })));
+        });
+
         foreach (var framed in new[] { false, true })
         await Check("Typing stops on " + (framed ? "frame" : "page") + " navigation without leaking into a reused selector", async key =>
         {
@@ -567,6 +588,7 @@ public static class BackgroundBrowserChecks
         private readonly TcpListener _listener = new(IPAddress.Loopback, 0);
         private readonly CancellationTokenSource _stop = new();
         private readonly ConcurrentDictionary<string, int> _counts = new();
+        public readonly ConcurrentQueue<(string Path, string[] Headers)> IdentityHeaders = new();
         private readonly ConcurrentBag<Task> _clients = new();
         private readonly Task _accept;
         public string Url { get; }
@@ -595,8 +617,14 @@ public static class BackgroundBrowserChecks
                     using var timeout = CancellationTokenSource.CreateLinkedTokenSource(_stop.Token); timeout.CancelAfter(10000);
                     var stream = client.GetStream(); using var reader = new StreamReader(stream, Encoding.ASCII, false, 1024, leaveOpen: true);
                     var first = await reader.ReadLineAsync(timeout.Token); if (first == null) return;
-                    string? line; do { line = await reader.ReadLineAsync(timeout.Token); } while (!string.IsNullOrEmpty(line));
+                    var identityHeaders = new List<string>();
+                    string? line; do
+                    {
+                        line = await reader.ReadLineAsync(timeout.Token);
+                        if (line != null && (line.StartsWith("User-Agent:", StringComparison.OrdinalIgnoreCase) || line.StartsWith("Sec-CH-UA", StringComparison.OrdinalIgnoreCase))) identityHeaders.Add(line);
+                    } while (!string.IsNullOrEmpty(line));
                     var path = first.Split(' ')[1].Split('?')[0]; _counts.AddOrUpdate(path, 1, (_, previous) => previous + 1);
+                    IdentityHeaders.Enqueue((path, identityHeaders.ToArray()));
                     var type = "text/html; charset=utf-8";
                     var body = path switch
                     {
@@ -611,6 +639,8 @@ public static class BackgroundBrowserChecks
                         "/hidden-duplicate" => HiddenDuplicatePage,
                         "/webrtc" => WebRtcPage,
                         "/glide" => GlidePage,
+                        "/ua-check" => "<iframe src='/ua-child'></iframe><div id='ua-ready'>waiting</div><script>fetch('/ua-fetch').then(()=>{document.querySelector('#ua-ready').textContent='ready'})</script>",
+                        "/ua-child" => "<p>Frame loaded</p>",
                         "/typing-start" => "<input id='typing' oninput=\"location.href='/typing-end'\">",
                         "/typing-end" => "<input id='typing' autofocus oninput=\"fetch('/typing-leak')\">",
                         "/typing-frame" => "<iframe id='typing-frame' src='/typing-start'></iframe>",

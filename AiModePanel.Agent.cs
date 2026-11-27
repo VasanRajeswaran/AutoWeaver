@@ -823,7 +823,7 @@ public sealed partial class AiModePanel
             Choice("Skip", AgentApprovalChoice.Skip, "Small", "Leave this step out and continue with the rest");
         }
         card.Children.Add(row);
-        _approval.Child = card; _approval.Padding = new Thickness(12, 10, 12, 10); _approval.CornerRadius = new CornerRadius(10);
+        _approval.Child = card; _approval.Padding = new Thickness(12, 10, 12, 10); _approval.CornerRadius = new CornerRadius(6);
         _approval.BorderBrush = Warn; _approval.BorderThickness = new Thickness(1); _approval.Background = UiTheme.BannerFor(UiStatus.Warning);
         _approval.Visibility = Visibility.Visible;
         _upper.ScrollToTop();

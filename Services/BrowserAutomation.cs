@@ -366,7 +366,7 @@ public sealed partial class BrowserAutomation : IDisposable
         token.ThrowIfCancellationRequested();
         // Microsoft documents that assigning an empty string leaves the previous value unchanged.
         // Restoring the runtime default therefore requires assigning the value captured at initialization.
-        var effective = requested.Length == 0 ? _defaultUserAgent : requested;
+        var effective = BrowserUserAgent.Normalize(requested.Length == 0 ? _defaultUserAgent : requested);
         if (string.IsNullOrWhiteSpace(effective)) throw new InvalidOperationException("The browser's default user agent is not available yet.");
         var native = effective == _defaultUserAgent;
         // Assigning even the default string can erase UA client hints. Leave a native session untouched.
@@ -440,13 +440,37 @@ public sealed partial class BrowserAutomation : IDisposable
             navigate();
             var result = await completed.Task.WaitAsync(TimeSpan.FromMilliseconds(timeoutMs), token);
             if (!result.IsSuccess && result.WebErrorStatus != CoreWebView2WebErrorStatus.OperationCanceled)
-                throw new InvalidOperationException($"Navigation failed: {result.WebErrorStatus}.");
+                throw new InvalidOperationException(NavigationFailure(result));
             if (!result.IsSuccess) throw new InvalidOperationException("Navigation was cancelled before the page loaded.");
             await WaitForDocumentAsync(token, Math.Max(100, timeoutMs - (int)timer.ElapsedMilliseconds));
         }
         catch (OperationCanceledException) { _browser.LiveCore().Stop(); throw; }
         catch (TimeoutException) { _browser.LiveCore().Stop(); throw new TimeoutException("The page navigation exceeded this step's timeout."); }
         finally { _browser.LiveCore().NavigationCompleted -= Handler; _browser.LiveCore().NavigationStarting -= Starting; }
+    }
+
+    /// <summary>
+    /// "Navigation failed: {status}." (kept as the start, as before) followed by what it means in plain words: a website
+    /// that never answered (AutoWeaver's connection gives up after 12 s and answers 502), one that closed the connection
+    /// without sending anything, a name that does not exist, or an HTTP error page.
+    /// </summary>
+    internal static string NavigationFailure(CoreWebView2NavigationCompletedEventArgs result)
+    {
+        var status = result.WebErrorStatus;
+        var code = result.HttpStatusCode;
+        var meaning = status switch
+        {
+            CoreWebView2WebErrorStatus.ErrorHttpInvalidServerResponse => "The website accepted the connection but sent nothing back. It may be down, overloaded or refusing this connection; try again in a moment.",
+            CoreWebView2WebErrorStatus.HostNameNotResolved => "This website's name could not be found. Check the address.",
+            CoreWebView2WebErrorStatus.CannotConnect or CoreWebView2WebErrorStatus.Timeout => "The website could not be reached.",
+            CoreWebView2WebErrorStatus.ConnectionAborted or CoreWebView2WebErrorStatus.ConnectionReset or CoreWebView2WebErrorStatus.Disconnected => "The connection to the website was cut off before the page arrived; try again.",
+            CoreWebView2WebErrorStatus.CertificateCommonNameIsIncorrect or CoreWebView2WebErrorStatus.CertificateExpired or CoreWebView2WebErrorStatus.ClientCertificateContainsErrors
+                or CoreWebView2WebErrorStatus.CertificateRevoked or CoreWebView2WebErrorStatus.CertificateIsInvalid => "The website's security certificate is not valid, so the page was not opened.",
+            CoreWebView2WebErrorStatus.Unknown when code == 502 => "The website did not answer within 12 seconds (it may be down, or not reachable from this network).",
+            CoreWebView2WebErrorStatus.Unknown when code >= 400 => $"The website answered with an error (HTTP {code}).",
+            _ => null,
+        };
+        return $"Navigation failed: {status}." + (meaning == null ? "" : " " + meaning);
     }
 
     public async Task BackAsync(CancellationToken token = default)

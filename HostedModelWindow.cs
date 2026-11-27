@@ -4,14 +4,14 @@ using AutoWeaver.Services;
 
 namespace AutoWeaver;
 
-public sealed class HostedModelWindow : Window
+public sealed class HostedModelWindow : HostableWindow
 {
     public HostedModelWindow(string? settingsPath = null)
     {
-        SetResourceReference(StyleProperty, typeof(Window)); Title = "AutoWeaver · Hosted AI"; Width = 680; Height = 650; WindowStartupLocation = WindowStartupLocation.CenterOwner;
+        SetResourceReference(StyleProperty, typeof(Window)); Title = "AutoWeaver · Autonomous task AI"; Width = 680; Height = 650; WindowStartupLocation = WindowStartupLocation.CenterOwner;
         var store = new HostedModelStore(settingsPath); var settings = store.Load();
         var panel = new StackPanel { Margin = new Thickness(24) }; Content = new ScrollViewer { Content = panel, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
-        panel.Children.Add(new TextBlock { Text = "Hosted AI connection", FontSize = 24, FontWeight = FontWeights.SemiBold });
+        panel.Children.Add(UiTheme.PageTitle("Autonomous task AI"));
         panel.Children.Add(new TextBlock { Text = "Use an HTTPS Chat Completions endpoint with strict JSON-schema support. Configure your provider's model ID and API key here. The key is encrypted for this Windows account.", TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 12, 0, 14) });
         var enabled = new CheckBox { Content = "Enable hosted AI", IsChecked = settings.Enabled }; panel.Children.Add(enabled);
         TextBox Field(string title, string value) { panel.Children.Add(new TextBlock { Text = title, Margin = new Thickness(0, 14, 0, 5) }); var box = new TextBox { Text = value }; panel.Children.Add(box); return box; }
@@ -28,7 +28,7 @@ public sealed class HostedModelWindow : Window
         var save = new Button { Content = "Save connection", IsDefault = true }; buttons.Children.Add(save);
         save.Click += (_, _) =>
         {
-            try { settings.Endpoint = endpoint.Text.Trim(); settings.Model = model.Text.Trim(); settings.Enabled = enabled.IsChecked == true; settings.MaximumCallsPerRun = int.Parse(limit.Text); store.Save(settings, key.Password.Length > 0 ? key.Password : null); key.Clear(); DialogResult = true; }
+            try { settings.Endpoint = endpoint.Text.Trim(); settings.Model = model.Text.Trim(); settings.Enabled = enabled.IsChecked == true; settings.MaximumCallsPerRun = int.Parse(limit.Text); store.Save(settings, key.Password.Length > 0 ? key.Password : null); key.Clear(); Accept("Autonomous task AI connection saved."); status.Text = IsHosted ? "Saved." : status.Text; }
             catch (Exception ex) { status.Text = ex.Message; }
         };
     }

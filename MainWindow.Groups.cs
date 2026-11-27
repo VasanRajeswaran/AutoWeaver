@@ -413,7 +413,7 @@ public sealed class StepGroupWindow : Window
         Title = "AutoWeaver · " + title; Width = 420; SizeToContent = SizeToContent.Height; ResizeMode = ResizeMode.NoResize;
         WindowStartupLocation = WindowStartupLocation.CenterOwner; ShowInTaskbar = false;
         var panel = new StackPanel { Margin = new Thickness(24, 20, 24, 20) };
-        panel.Children.Add(new TextBlock { Text = title, FontSize = 20, FontWeight = FontWeights.SemiBold });
+        panel.Children.Add(UiTheme.PageTitle(title));
         panel.Children.Add(new TextBlock { Text = "Groups organise the step list. They never change which steps run or their order.", Foreground = muted, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 4, 0, 14) });
         panel.Children.Add(new TextBlock { Text = "Name", FontSize = 11, Foreground = muted });
         _name.Text = name; panel.Children.Add(_name);

@@ -269,7 +269,7 @@ public sealed class BrowserProxyGateway : IDisposable
                 }
                 else
                 {
-                    await upstream.ConnectAsync(request.Host, request.Port, timeout.Token).ConfigureAwait(false);
+                    await ConnectDirectAsync(upstream, request.Host, request.Port, timeout.Token).ConfigureAwait(false);
                     if (upstream.Client.RemoteEndPoint is IPEndPoint endpoint && endpoint.Port == Port && IPAddress.IsLoopback(endpoint.Address))
                         throw new ProtocolException(400, "A proxy cannot target itself.");
                 }
@@ -326,6 +326,48 @@ public sealed class BrowserProxyGateway : IDisposable
             lock (_gate) _connections.Remove(connection.Id);
         }
     }
+
+    /// <summary>
+    /// A direct connection to a website, IPv4 addresses first (0.21). Each address but the last gets a short attempt, so an
+    /// address family this computer cannot reach does not use up the whole connection timeout: with only a local IPv6
+    /// address (no route to the internet over IPv6), a connection to a site's IPv6 address hangs, and plain connecting
+    /// tried it first, gave up after 12 s and the page came back empty (ERR_EMPTY_RESPONSE). Browsers avoid this the same
+    /// way ("happy eyeballs"). The connected socket replaces <paramref name="client"/>'s own, so disposing the client
+    /// (which a route change does) still closes it.
+    /// </summary>
+    internal static async Task ConnectDirectAsync(TcpClient client, string host, int port, CancellationToken token)
+    {
+        var bare = host.Trim('[', ']');
+        var addresses = IPAddress.TryParse(bare, out var literal) ? [literal] : await Dns.GetHostAddressesAsync(bare, token).ConfigureAwait(false);
+        var ordered = addresses.Where(address => address.AddressFamily == AddressFamily.InterNetwork)
+            .Concat(addresses.Where(address => address.AddressFamily == AddressFamily.InterNetworkV6)).ToArray();
+        if (ordered.Length == 0) throw new SocketException((int)SocketError.HostNotFound);
+        Exception? last = null;
+        for (var i = 0; i < ordered.Length; i++)
+        {
+            var socket = new Socket(ordered[i].AddressFamily, SocketType.Stream, ProtocolType.Tcp) { NoDelay = true };
+            using var attempt = CancellationTokenSource.CreateLinkedTokenSource(token);
+            if (i < ordered.Length - 1) attempt.CancelAfter(PerAddressAttempt);
+            try
+            {
+                await socket.ConnectAsync(ordered[i], port, attempt.Token).ConfigureAwait(false);
+                var own = client.Client;
+                client.Client = socket;
+                own?.Dispose();
+                return;
+            }
+            catch (Exception ex) when (ex is SocketException || ex is OperationCanceledException && !token.IsCancellationRequested)
+            {
+                socket.Dispose();
+                last = ex;
+            }
+            catch { socket.Dispose(); throw; }
+        }
+        throw last is SocketException failure ? failure : new SocketException((int)SocketError.TimedOut);
+    }
+
+    /// <summary>How long one address may take before the next one is tried.</summary>
+    internal static readonly TimeSpan PerAddressAttempt = TimeSpan.FromSeconds(3);
 
     private static async Task RelayAsync(Stream first, Stream second, CancellationToken token)
     {

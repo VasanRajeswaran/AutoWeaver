@@ -59,13 +59,13 @@ public sealed class ScheduleStore
     public static void Validate(IEnumerable<WorkflowSchedule> schedules)
     {
         ArgumentNullException.ThrowIfNull(schedules);
-        var ids = new HashSet<Guid>(); var workflows = new HashSet<Guid>(); var count = 0;
+        var ids = new HashSet<Guid>(); var count = 0;
         foreach (var schedule in schedules)
         {
             if (++count > 1000) throw new InvalidDataException("Keep at most 1,000 workflow schedules.");
             Validate(schedule);
-            if (!ids.Add(Guid.Parse(schedule.Id)) || !workflows.Add(Guid.Parse(schedule.WorkflowId)))
-                throw new InvalidDataException("Each workflow can have only one schedule, and schedule IDs must be unique.");
+            // A workflow may have several schedules (0.21); each schedule has its own ID.
+            if (!ids.Add(Guid.Parse(schedule.Id))) throw new InvalidDataException("Schedule IDs must be unique.");
         }
     }
 

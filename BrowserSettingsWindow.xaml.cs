@@ -14,7 +14,7 @@ using AutoWeaver.Services;
 
 namespace AutoWeaver;
 
-public partial class BrowserSettingsWindow : Window
+public partial class BrowserSettingsWindow : HostableWindow
 {
     private readonly BrowserAutomation _engine;
     private readonly BrowserSettingsStore _settingsStore;
@@ -31,7 +31,7 @@ public partial class BrowserSettingsWindow : Window
     public BrowserSettingsWindow(BrowserAutomation engine, BrowserSettingsStore settingsStore, BrowserSettings settings, Action<BrowserSettings> applied, VpnProfileStore? vpnStore = null)
     {
         InitializeComponent(); _engine = engine; _settingsStore = settingsStore; _applied = applied;
-        Loaded += (_, _) => ProxyTab.Content ??= new ProxySettingsPanel(ProxyBrowse);
+        WhenShown((_, _) => ProxyTab.Content ??= new ProxySettingsPanel(ProxyBrowse));
         LoadReporting();
         _savedSettings = CopySettings(settings);
         RunShortcutHintBox.IsChecked = settings.ShowRunShortcutHint;
@@ -49,7 +49,7 @@ public partial class BrowserSettingsWindow : Window
         RandomizeVpnBox.Checked += (_, _) => SaveRandomizeVpn(true);
         RandomizeVpnBox.Unchecked += (_, _) => SaveRandomizeVpn(false);
         UpdatePrivacyState();
-        Loaded += (_, _) => { RefreshVpn(); _statusTimer.Start(); };
+        WhenShown((_, _) => { RefreshVpn(); _statusTimer.Start(); });
         _statusTimer.Tick += (_, _) => { if (!_busy) UpdateVpnState(); };
         _engine.Vpn.StateChanged += VpnStateChanged;
         Closing += (_, e) => { if (_busy) { e.Cancel = true; SettingsStatus.Text = "Wait for the current operation to finish."; } };
@@ -61,6 +61,10 @@ public partial class BrowserSettingsWindow : Window
     public Func<NetworkProfile, Task>? ProxyBrowse { get; set; }
     /// <summary>Set by the Studio: starts its browser (if stopped) for an operation that needs one.</summary>
     public Func<string, Task<IDisposable>>? AcquireBrowser { get; set; }
+    /// <summary>Set by the Studio: its current settings. A save starts from them, so a setting changed elsewhere since this
+    /// window opened (Preferences › General, the Run menu) is not overwritten with the value it had then.</summary>
+    public Func<BrowserSettings>? CurrentSettings { get; set; }
+    private BrowserSettings Base() => CopySettings(CurrentSettings?.Invoke() ?? _savedSettings);
     private void VpnStateChanged()
     {
         if (Dispatcher.HasShutdownStarted) return;
@@ -87,7 +91,7 @@ public partial class BrowserSettingsWindow : Window
         try { catalog = UserAgentCatalog.Build(_engine.DefaultUserAgent); }
         catch (InvalidOperationException ex) { _ = WhatsAppAlerts.NotifyAsync("Browser and VPN settings", ex); SettingsStatus.Text = ex.Message; return; }
         var room = BrowserSettingsStore.MaxProfiles - _agents.Count;
-        var picker = new UserAgentCatalogWindow(catalog, _agents.Select(agent => agent.UserAgent.Length == 0 ? _engine.DefaultUserAgent : agent.UserAgent), room) { Owner = this };
+        var picker = new UserAgentCatalogWindow(catalog, _agents.Select(agent => agent.UserAgent.Length == 0 ? _engine.DefaultUserAgent : agent.UserAgent), room) { Owner = DialogOwner };
         if (picker.ShowDialog() != true || picker.Selected.Count == 0) return;
         var ids = _agents.Select(agent => agent.Id).ToHashSet(StringComparer.Ordinal);
         UserAgentProfile? last = null;
@@ -123,7 +127,7 @@ public partial class BrowserSettingsWindow : Window
     {
         Keyboard.ClearFocus();
         if (Agent == null) return;
-        var settings = CopySettings(_savedSettings);
+        var settings = Base();
         settings.Profiles = _agents.ToList(); settings.SelectedProfileId = Agent.Id;
         settings.RunVpnProfileId = _runVpnProfileId; settings.AutoRotateRunIdentity = _autoRotateRunIdentity;
         settings.RuntimeDefaultUserAgent = _engine.DefaultUserAgent;
@@ -144,7 +148,7 @@ public partial class BrowserSettingsWindow : Window
     {
         try
         {
-            var settings = CopySettings(_savedSettings);   // never saves unfinished edits from other tabs
+            var settings = Base();   // never saves unfinished edits from other tabs
             settings.RandomizeVpnOnStart = on;
             BrowserSettingsStore.Validate(settings);
             _settingsStore.Save(settings);
@@ -163,7 +167,7 @@ public partial class BrowserSettingsWindow : Window
     {
         try
         {
-            var settings = CopySettings(_savedSettings);
+            var settings = Base();
             settings.ShowRunShortcutHint = RunShortcutHintBox.IsChecked == true;
             _settingsStore.Save(settings);
             _savedSettings = CopySettings(settings);
@@ -183,7 +187,7 @@ public partial class BrowserSettingsWindow : Window
     private async void ReloadPrivacy_Click(object sender, RoutedEventArgs e) => await ApplyPrivacy(true);
     private async Task ApplyPrivacy(bool reload) => await Busy(async () =>
     {
-        var settings = CopySettings(_savedSettings); // Do not save unfinished user-agent edits from the other tab.
+        var settings = Base(); // Do not save unfinished user-agent edits from the other tab.
         settings.TrackingProtectionLevel = ProtectionLevelBox.SelectedValue as string ?? "";
         BrowserSettingsStore.Validate(settings);
         var previous = _engine.TrackingProtectionLevel;
@@ -204,7 +208,7 @@ public partial class BrowserSettingsWindow : Window
     });
     private async void ClearBrowserData_Click(object sender, RoutedEventArgs e)
     {
-        if (UiDialog.Show(this, "Clear cookies, site storage, cache and browsing history in AutoWeaver's embedded browser? This closes the current page and signs you out of websites.\n\nSaved workflows (including recorded text/passwords), variables, API endpoints, downloaded files and VPN settings will remain.",
+        if (UiDialog.Show(DialogOwner, "Clear cookies, site storage, cache and browsing history in AutoWeaver's embedded browser? This closes the current page and signs you out of websites.\n\nSaved workflows (including recorded text/passwords), variables, API endpoints, downloaded files and VPN settings will remain.",
             "Clear stored browsing data", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes) return;
         await Busy(async () =>
         {
@@ -269,7 +273,7 @@ public partial class BrowserSettingsWindow : Window
     private void ImportVpn_Click(object sender, RoutedEventArgs e)
     {
         var dialog = new OpenFileDialog { Filter = "WireGuard configuration (*.conf)|*.conf", Multiselect = true };
-        if (dialog.ShowDialog(this) != true) return;
+        if (dialog.ShowDialog(DialogOwner) != true) return;
         var imported = 0; var failed = 0; string? error = null;
         foreach (var file in dialog.FileNames)
         {
@@ -330,10 +334,33 @@ public partial class BrowserSettingsWindow : Window
     private async Task Busy(Func<Task> action)
     {
         if (_busy) return;
-        _busy = true; SettingsTabs.IsEnabled = false; CloseButton.IsEnabled = true;
+        _busy = true; SetPagesEnabled(false); CloseButton.IsEnabled = true;
         try { await action(); }
         catch (Exception ex) { _ = WhatsAppAlerts.NotifyAsync("Browser and VPN settings", ex); SettingsStatus.Text = ex.Message; }
-        finally { _busy = false; SettingsTabs.IsEnabled = true; CloseButton.IsEnabled = true; UpdateVpnState(); }
+        finally { _busy = false; SetPagesEnabled(true); CloseButton.IsEnabled = true; UpdateVpnState(); }
     }
+    private void SetPagesEnabled(bool enabled)
+    {
+        SettingsTabs.IsEnabled = enabled;
+        foreach (var page in _takenTabs) page.IsEnabled = enabled;
+    }
+
+    // ------------------------------------------------------------------ pages of the unified Settings window
+
+    private readonly List<FrameworkElement> _takenTabs = new();
+
+    /// <summary>Settings: the page for one tab, by the start of its header ("User agents", "NordVPN", "Proxies", "Privacy"...).</summary>
+    internal FrameworkElement TakeTab(string header)
+    {
+        var tab = SettingsTabs.Items.OfType<TabItem>().First(t => ((string)t.Header).StartsWith(header, StringComparison.Ordinal));
+        if (ReferenceEquals(tab, ProxyTab)) ProxyTab.Content ??= new ProxySettingsPanel(ProxyBrowse);
+        var page = TakeContent((FrameworkElement)tab.Content);
+        _takenTabs.Add(page);
+        return page;
+    }
+    /// <summary>Settings: messages this window writes to its status line (the Settings window shows them in its footer).</summary>
+    internal TextBlock StatusLine => SettingsStatus;
+    internal void ExportPackage() => ExportPackage_Click(this, new RoutedEventArgs());
+    internal void ImportPackage() => ImportPackage_Click(this, new RoutedEventArgs());
 }
 

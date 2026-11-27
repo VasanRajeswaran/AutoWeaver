@@ -8,8 +8,8 @@ namespace AutoWeaver;
 
 /// <summary>
 /// The design system's message and confirmation dialog: a drop-in for MessageBox.Show (same arguments and results), drawn
-/// with the app's surfaces and button family instead of the light Win32 box. Destructive confirmations (Delete, Remove,
-/// Clear, Reset) show their confirm button in the Danger style. Enter chooses the default button (the first, unless the caller names another) as MessageBox does; Esc
+/// with the app's surfaces and button family instead of the light Win32 box. The caption is the window title; the body is
+/// just the message and identical buttons. Enter chooses the default button (the first, unless the caller names another) as MessageBox does; Esc
 /// chooses Cancel, else No, else OK, so a dialog can always be dismissed from the keyboard. If the themed window cannot be
 /// shown (for example while the app is shutting down), the system MessageBox is used so a message is never lost.
 /// </summary>
@@ -47,13 +47,6 @@ public static class UiDialog
         }
     }
 
-    /// <summary>True when the caption or confirm wording names an action that removes something.</summary>
-    internal static bool IsDestructive(string caption, string text)
-    {
-        var words = new[] { "Delete", "Remove", "Clear", "Reset" };
-        return words.Any(w => caption.StartsWith(w, StringComparison.OrdinalIgnoreCase) || text.StartsWith(w, StringComparison.OrdinalIgnoreCase));
-    }
-
     private static MessageBoxResult ShowThemed(Window? owner, string text, string caption, MessageBoxButton buttons, MessageBoxImage image, MessageBoxResult defaultResult)
     {
         owner ??= Application.Current.Windows.OfType<Window>().FirstOrDefault(w => w.IsActive) ?? Application.Current.MainWindow;
@@ -76,25 +69,10 @@ public static class UiDialog
         window.SetResourceReference(FrameworkElement.StyleProperty, typeof(Window));
         AutomationProperties.SetName(window, caption);
 
-        var status = image switch
-        {
-            MessageBoxImage.Error => UiStatus.Error, MessageBoxImage.Warning => UiStatus.Warning,
-            MessageBoxImage.Information => UiStatus.Info, MessageBoxImage.Question => UiStatus.Accent, _ => UiStatus.Neutral,
-        };
+        // The caption is the window title only: no second heading and no status badge inside the dialog.
         var root = new DockPanel { Margin = new Thickness(22, 20, 22, 18) };
         var actions = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 18, 0, 0) };
         DockPanel.SetDock(actions, Dock.Bottom); root.Children.Add(actions);
-
-        var heading = new DockPanel { Margin = new Thickness(0, 0, 0, 10) };
-        if (status != UiStatus.Neutral)
-        {
-            var word = status switch { UiStatus.Error => "Error", UiStatus.Warning => "Warning", UiStatus.Info => "Information", _ => "Confirm" };
-            var badge = UiTheme.Badge(word, status); badge.Margin = new Thickness(10, 0, 0, 0); badge.VerticalAlignment = VerticalAlignment.Center;
-            DockPanel.SetDock(badge, Dock.Right); heading.Children.Add(badge);
-        }
-        var title = UiTheme.SectionTitle(caption); title.TextWrapping = TextWrapping.Wrap; title.Margin = new Thickness(0);
-        heading.Children.Add(title);
-        DockPanel.SetDock(heading, Dock.Top); root.Children.Add(heading);
 
         var body = new TextBox
         {
@@ -104,7 +82,6 @@ public static class UiDialog
         AutomationProperties.SetName(body, "Message");
         root.Children.Add(body);
 
-        var destructive = IsDestructive(caption, text);
         (string Label, MessageBoxResult Result)[] set = buttons switch
         {
             MessageBoxButton.OKCancel => [("OK", MessageBoxResult.OK), ("Cancel", MessageBoxResult.Cancel)],
@@ -113,25 +90,22 @@ public static class UiDialog
             _ => [("OK", MessageBoxResult.OK)],
         };
         if (!set.Any(x => x.Result == defaultResult)) defaultResult = set[0].Result;
-        Button? first = null, focus = null;
+        // Every button has the same style. None is focused on open, so no button starts out looking different from the
+        // others; Enter still chooses the default and Tab reaches the buttons (the focus ring then shows where you are).
         foreach (var (label, value) in set)
         {
-            var isConfirm = first == null;
-            var style = isConfirm ? (destructive && set.Length > 1 ? "Danger" : "Primary") : "Secondary";
             var b = new Button { Content = label, MinWidth = 84, Margin = new Thickness(8, 0, 0, 0), IsDefault = value == defaultResult };
-            if (value == defaultResult) focus = b;
-            b.SetResourceReference(FrameworkElement.StyleProperty, style);
+            b.SetResourceReference(FrameworkElement.StyleProperty, "Secondary");
             AutomationProperties.SetName(b, label);
             b.Click += (_, _) => { chosen = value; window.Close(); };
             actions.Children.Add(b);
-            first ??= b;
         }
         window.PreviewKeyDown += (_, e) =>
         {
             if (e.Key == Key.Escape) { e.Handled = true; window.Close(); } // chosen already holds the dismiss value
+            else if (e.Key == Key.Enter && Keyboard.FocusedElement is not Button) { chosen = defaultResult; e.Handled = true; window.Close(); }
             else if (e.Key == Key.C && Keyboard.Modifiers == ModifierKeys.Control && !body.IsKeyboardFocusWithin) { Clipboard.SetText(caption + "\n\n" + text); e.Handled = true; }
         };
-        window.Loaded += (_, _) => (focus ?? first)?.Focus();
         window.Content = root;
         result = () => chosen;
         return window;

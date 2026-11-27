@@ -297,14 +297,14 @@ public static class EngineBootstrap
     public static string? BackgroundBrowserNotReady()
     {
         if (BrowserExecutable != null || BrowserChoice == "edge") return null;
-        return "Waiting for the private background browser: it is not installed and verified yet (Settings › Browser & engine updates). Due runs start when it is ready.";
+        return "Waiting for the private background browser: it is not installed and verified yet (Preferences › System › Browser & engine updates). Due runs start when it is ready.";
     }
 
     public static void RequireAllowedBackgroundBrowser()
     {
         if (BrowserExecutable != null) return;
         if (BrowserChoice != "edge")
-            throw new InvalidOperationException("The private background browser is not installed and verified yet (Settings › Browser & engine updates). This run did not start; it never falls back to the installed Edge by itself.");
+            throw new InvalidOperationException("The private background browser is not installed and verified yet (Preferences › System › Browser & engine updates). This run did not start; it never falls back to the installed Edge by itself.");
         if (FirewallEnforcement.Required())
             throw new InvalidOperationException("Firewall enforcement is required, and the installed Microsoft Edge cannot be isolated. Use the private browser. This run did not start.");
     }

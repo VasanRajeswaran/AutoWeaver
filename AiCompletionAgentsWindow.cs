@@ -15,7 +15,7 @@ namespace AutoWeaver;
 /// and the settings. Every test and catalog request goes through a protected route the person chooses: the Studio's
 /// current connection or one of the saved network connections. Keys are shown masked only.
 /// </summary>
-public sealed class AiCompletionAgentsWindow : Window
+public sealed class AiCompletionAgentsWindow : HostableWindow
 {
     // Design-system tokens (Themes/DesignSystem.xaml): no colour is defined in this window.
     internal static Brush MutedBrush => UiTheme.Muted;
@@ -31,6 +31,32 @@ public sealed class AiCompletionAgentsWindow : Window
     private readonly ListBox _nav = new() { BorderThickness = new Thickness(0), Background = Brushes.Transparent };
     private readonly StackPanel _body = new() { Margin = new Thickness(26, 22, 26, 26) };
     private readonly ScrollViewer _scroll;
+    private DockPanel? _side;
+    private bool _embedded;
+
+    /// <summary>
+    /// Preferences › AI: the Settings window's navigation chooses the section (<see cref="ShowSection"/>), so this window's own
+    /// rail and section titles are hidden there.
+    /// </summary>
+    private FrameworkElement? _embeddedContent;
+    internal FrameworkElement EmbedSections()
+    {
+        if (_embeddedContent != null) return _embeddedContent;
+        _embedded = true;
+        if (_side != null) _side.Visibility = Visibility.Collapsed;
+        var content = TakeContent(pad: false);
+        _body.Margin = PagePadding;
+        HideSectionTitle();
+        return _embeddedContent = content;
+    }
+    internal void ShowSection(string section) { if (Section != section) Go(section); }
+    private void HideSectionTitle()
+    {
+        if (!_embedded) return;
+        var title = Application.Current.Resources["PageTitle"];
+        if (_body.Children.OfType<FrameworkElement>().FirstOrDefault(e => e is TextBlock t && ReferenceEquals(t.Style, title) || e is StackPanel sp && sp.Children.OfType<TextBlock>().FirstOrDefault() is { } first && ReferenceEquals(first.Style, title)) is { } found)
+            (found is StackPanel panel ? panel.Children.OfType<TextBlock>().First() : found).Visibility = Visibility.Collapsed;
+    }
     private readonly TextBlock _status = new() { TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 10) };
     private readonly ComboBox _route = new() { MinWidth = 300, MinHeight = 28 };
     private bool _busy;
@@ -54,7 +80,7 @@ public sealed class AiCompletionAgentsWindow : Window
         System.Windows.Automation.AutomationProperties.SetName(_nav, "Sections");
         _nav.SelectionChanged += (_, _) => { if (_nav.SelectedItem is ListBoxItem { Tag: string tag }) { Section = tag; Fill(); } };
         // The same management layout as other windows: a navigation rail on the chrome surface, content on the page surface.
-        var side = new DockPanel { Background = UiTheme.Chrome, Width = 200 };
+        var side = _side = new DockPanel { Background = UiTheme.Chrome, Width = 200 };
         var brand = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(16, 18, 16, 14) };
         brand.Children.Add(new FluentIcon { Data = (Geometry)Application.Current.Resources["Fi.sparkle_20_regular"], Size = 18, Foreground = Lilac, Margin = new Thickness(0, 0, 8, 0), VerticalAlignment = VerticalAlignment.Center });
         brand.Children.Add(new TextBlock { Text = "Agents", FontSize = 15, FontWeight = FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center });
@@ -137,7 +163,7 @@ public sealed class AiCompletionAgentsWindow : Window
         DockPanel.SetDock(label, Dock.Left); row.Children.Add(label); row.Children.Add(_route);
         if (_route.Items.Cast<ComboBoxItem>().All(i => !i.IsEnabled))
         {
-            var none = Hint("No protected connection is available: connect the Studio's VPN or add a connection in Settings › Network & Connections. Tests are not sent without one.");
+            var none = Hint("No protected connection is available: connect the Studio's VPN or add a connection in Preferences › Network › Connections. Tests are not sent without one.");
             none.Foreground = Warn;
             var stack = new StackPanel(); stack.Children.Add(row); stack.Children.Add(none); row.Margin = new Thickness(0);
             return stack;
@@ -203,6 +229,7 @@ public sealed class AiCompletionAgentsWindow : Window
             case "Settings": FillSettings(); break;
             default: FillOverview(); break;
         }
+        HideSectionTitle();
         _scroll.ScrollToTop();
     }
 
@@ -314,7 +341,7 @@ public sealed class AiCompletionAgentsWindow : Window
                 card.Children.Add(checks);
             }
             var buttons = Row(Btn("Test connection", () => Test(agent), "Primary"), Btn("Edit", () => EditAgent(agent)));
-            buttons.Children.Add(Btn("Model qualification", () => { ModelQualificationWindow.Open(this, agent, _studioRoute); Fill(); }, "", "Whether this model may submit, buy and upload in Agent mode, why, and the evaluation that qualifies it"));
+            buttons.Children.Add(Btn("Model qualification", () => { ModelQualificationWindow.Open(DialogOwner, agent, _studioRoute); Fill(); }, "", "Whether this model may submit, buy and upload in Agent mode, why, and the evaluation that qualifies it"));
             if (agent.Provider == "chatgpt-account")
             {
                 buttons.Children.Add(Btn(ChatGptSignIn.SignedIn(agent) ? "Sign in again" : "Sign in", () => ConnectChatGpt(agent)));
@@ -346,7 +373,7 @@ public sealed class AiCompletionAgentsWindow : Window
     private void EditAgent(AiAgent agent, bool isNew = false)
     {
         var editor = new AiAgentEditorWindow(agent, isNew, _settings.Agents.Where(a => a.Id != agent.Id).Select(a => a.Name).ToList(), (a, ct) => ThroughRouteAsync((uri, t) => Catalog(a, uri, t), TimeSpan.FromSeconds(60)))
-        { Owner = this };
+        { Owner = DialogOwner };
         if (EditorOpenedForTests is { } hook) editor.Loaded += (_, _) => hook(editor);
         if (editor.ShowDialog() != true) return;
         var result = editor.Result!;
@@ -421,7 +448,7 @@ public sealed class AiCompletionAgentsWindow : Window
     {
         var users = 0;
         try { users = new BackgroundJobStore().GetSchedules().Count(s => s.AiRecovery is { Enabled: true } r && (r.AgentId == agent.Id || r.AgentId.Length == 0 && _settings.DefaultAgentId == agent.Id)); } catch (Exception) { }
-        if (UiDialog.Show(this, $"Remove '{agent.Name}' and its saved key?{(users > 0 ? $"\n\n{users} schedule(s) use it for AI Recovery; they will run without AI until another agent is chosen." : "")}\n\nWorkflow steps that name it will stop with a clear message.", "Remove agent", MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes) return;
+        if (UiDialog.Show(DialogOwner, $"Remove '{agent.Name}' and its saved key?{(users > 0 ? $"\n\n{users} schedule(s) use it for AI Recovery; they will run without AI until another agent is chosen." : "")}\n\nWorkflow steps that name it will stop with a clear message.", "Remove agent", MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes) return;
         _settings.Agents.Remove(agent);
         if (_settings.DefaultAgentId == agent.Id) _settings.DefaultAgentId = _settings.Agents.FirstOrDefault(a => a.Enabled)?.Id ?? "";
         Save($"Removed '{agent.Name}'."); Fill();
@@ -524,7 +551,7 @@ public sealed class AiCompletionAgentsWindow : Window
     private void FillRecovery()
     {
         _body.Children.Add(Heading("AI Recovery Mode"));
-        _body.Children.Add(Hint("Switched on per schedule (Run › Schedule… › AI Recovery Mode). Only scheduled runs use it; manual, Background and Studio runs fail exactly as before."));
+        _body.Children.Add(Hint("Switched on per schedule (Run › Schedules… › AI Recovery Mode). Only scheduled runs use it; manual, Background and Studio runs fail exactly as before."));
         var how = new StackPanel();
         how.Children.Add(Heading("What happens when a scheduled run gets stuck", 15));
         foreach (var (n, text) in new[]
@@ -538,7 +565,7 @@ public sealed class AiCompletionAgentsWindow : Window
         })
         {
             var line = new DockPanel { Margin = new Thickness(0, 3, 0, 3) };
-            var badge = new Border { Width = 22, Height = 22, CornerRadius = new CornerRadius(11), Background = (Brush)Application.Current.Resources["Accent"], Margin = new Thickness(0, 0, 10, 0), VerticalAlignment = VerticalAlignment.Top, Child = new TextBlock { Text = n, Foreground = Brushes.White, FontSize = 11, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center } };
+            var badge = new Border { Width = 22, Height = 22, CornerRadius = new CornerRadius(4), Background = (Brush)Application.Current.Resources["Raised"], Margin = new Thickness(0, 0, 10, 0), VerticalAlignment = VerticalAlignment.Top, Child = new TextBlock { Text = n, Foreground = Brushes.White, FontSize = 11, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center } };
             DockPanel.SetDock(badge, Dock.Left); line.Children.Add(badge);
             line.Children.Add(new TextBlock { Text = text, TextWrapping = TextWrapping.Wrap });
             how.Children.Add(line);
@@ -723,7 +750,7 @@ public sealed class AiCompletionAgentsWindow : Window
         data.Children.Add(Hint($"Agents: {_store.FilePath}\nUsage ledger (counts only, no prompts or answers): {AiUsageLedger.FilePath}\nRecovery incidents: saved with each scheduled run under BackgroundRuns › Artifacts."));
         data.Children.Add(Row(Btn("Remove all saved keys", () =>
         {
-            if (UiDialog.Show(this, "Remove the API keys of all agents? The agents stay; add a key again to use them.", "Remove keys", MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes) return;
+            if (UiDialog.Show(DialogOwner, "Remove the API keys of all agents? The agents stay; add a key again to use them.", "Remove keys", MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes) return;
             foreach (var a in _settings.Agents) { a.ProtectedKey = []; a.Capabilities = new(); a.LastChecks = new(); }
             Save("All saved keys were removed."); Fill();
         }, "Danger")));

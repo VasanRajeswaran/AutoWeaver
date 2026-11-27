@@ -28,18 +28,6 @@ public partial class MainWindow : IStepEditorHost
         }
     }
 
-    private void NetworkConnections_Click(object sender, RoutedEventArgs e)
-    {
-        var proxy = _engine.Proxy;
-        var route = proxy.Mode switch
-        {
-            BrowserProxyMode.Upstream => proxy.Upstream?.ToString() ?? "a proxy", BrowserProxyMode.Socks5 => "WireGuard VPN tunnel (" + (_engine.Vpn.ProfileName ?? "") + ")",
-            BrowserProxyMode.Direct => "Direct Internet (no protection)", _ => "blocked (no connection until a VPN or connection is chosen)",
-        };
-        var window = new NetworkConnectionsWindow(_workflow, route) { Owner = this };
-        window.ShowDialog();
-        if (window.WorkflowChanged) _dirty = true;
-    }
 
     /// <summary>Tools › Information Mapping: map the open page, then add a configured Data Fetch step.</summary>
     private void InformationMapping_Click(object sender, RoutedEventArgs e)

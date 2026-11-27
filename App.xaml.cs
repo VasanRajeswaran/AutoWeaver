@@ -81,7 +81,7 @@ public partial class App : Application
             Services.EngineStore.Log("Update pass finished: " + summary);
             Shutdown(0); return;
         }
-        // The built-in kill switch (Tools › Network kill switch): preview and preflight are read-only; install and disable
+        // The built-in kill switch (File › Preferences › Network › Kill switch): preview and preflight are read-only; install and disable
         // are the administrator steps the window starts elevated. A test process uses the test names (KillSwitchProfile).
         if (e.Args.Contains("--server-preflight") || e.Args.Contains("--kill-switch-preview") || e.Args.Contains("--kill-switch-install") || e.Args.Contains("--kill-switch-disable"))
         {
@@ -441,6 +441,15 @@ public partial class App : Application
             var index = Array.IndexOf(e.Args, "--worker-client-probe");
             Services.BackgroundWorkerChecks.EnqueueProbe(e.Args[index + 1]); Shutdown(0); return;
         }
+        if (e.Args.Contains("--schedule-conflict-check"))
+        {
+            // 0.21: several schedules per workflow, the conflict manager and held runs; scheduling logic only (seconds, no browser).
+            ShutdownMode = ShutdownMode.OnExplicitShutdown;
+            var output = System.IO.Path.Combine(AppContext.BaseDirectory, "schedule-checks", Guid.NewGuid().ToString("N"));
+            try { await Services.ScheduleConflictChecks.RunAsync(output); if (e.Args.Contains("--with-window-checks")) await Services.ScheduleWindowChecks.RunAsync(output); Shutdown(0); }
+            catch (Exception ex) { System.IO.Directory.CreateDirectory(output); await System.IO.File.WriteAllTextAsync(System.IO.Path.Combine(output, "failure.txt"), ex.ToString()); Shutdown(1); }
+            return;
+        }
         if (e.Args.Contains("--background-worker-check"))
         {
             ShutdownMode = ShutdownMode.OnExplicitShutdown;
@@ -799,6 +808,11 @@ public partial class App : Application
         if (e.Args.Contains("--delete-check"))
         {
             _ = AutoWeaver.MainWindow.CheckDeleteAsync(System.IO.Path.Combine(AppContext.BaseDirectory, "delete-check.txt"));
+            return;
+        }
+        if (e.Args.Contains("--site-security-check"))
+        {
+            _ = AutoWeaver.MainWindow.CheckSiteSecurityAsync(System.IO.Path.Combine(AppContext.BaseDirectory, "site-security-check.txt"));
             return;
         }
         if (e.Args.Contains("--close-timing-check"))

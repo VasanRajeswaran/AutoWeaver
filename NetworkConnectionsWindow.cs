@@ -7,11 +7,11 @@ using AutoWeaver.Services;
 namespace AutoWeaver;
 
 /// <summary>
-/// Settings › Network &amp; Connections: connection profiles (Direct, WireGuard, HTTP/HTTPS/SOCKS5 proxies with optional
+/// Preferences › Network &amp; Connections: connection profiles (Direct, WireGuard, HTTP/HTTPS/SOCKS5 proxies with optional
 /// sign-in), the default connection, this workflow's connection, tests, and the current status. Passwords are stored
 /// encrypted for your Windows account and never shown again.
 /// </summary>
-public sealed class NetworkConnectionsWindow : Window
+public sealed class NetworkConnectionsWindow : HostableWindow
 {
     private readonly NetworkProfileStore _store = new();
     private NetworkSettings _settings;
@@ -31,7 +31,7 @@ public sealed class NetworkConnectionsWindow : Window
         Title = "AutoWeaver · Network & Connections"; Width = 820; Height = 780; MinWidth = 600; WindowStartupLocation = WindowStartupLocation.CenterOwner;
         var body = new StackPanel { Margin = new Thickness(22, 18, 22, 18) };
         Content = new ScrollViewer { Content = body, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
-        body.Children.Add(new TextBlock { Text = "Network & Connections", FontSize = 22, FontWeight = FontWeights.SemiBold });
+        body.Children.Add(UiTheme.PageTitle("Network connections"));
         body.Children.Add(new TextBlock
         {
             TextWrapping = TextWrapping.Wrap, Foreground = Muted, Margin = new Thickness(0, 4, 0, 8),
@@ -50,7 +50,7 @@ public sealed class NetworkConnectionsWindow : Window
         buttons.Children.Add(Button("No default (automatic NordVPN)", () => { _settings.DefaultProfileId = ""; Save(); }));
         buttons.Children.Add(Button("Delete", () =>
         {
-            if (Selected is not { } p || UiDialog.Show(this, $"Delete '{p.Name}'? Workflows that use it will refuse to start until you choose another connection.", "Delete connection", MessageBoxButton.YesNo) != MessageBoxResult.Yes) return;
+            if (Selected is not { } p || UiDialog.Show(DialogOwner, $"Delete '{p.Name}'? Workflows that use it will refuse to start until you choose another connection.", "Delete connection", MessageBoxButton.YesNo) != MessageBoxResult.Yes) return;
             _store.DeleteSecrets(p); _settings.Profiles.Remove(p); Save();
         }));
         body.Children.Add(buttons);
@@ -130,7 +130,7 @@ public sealed class NetworkConnectionsWindow : Window
     private void Edit(NetworkProfile? existing)
     {
         var profile = existing ?? new NetworkProfile { Name = "New connection", Type = "http", Port = 8080 };
-        var dialog = new Window { Title = existing == null ? "Add connection" : "Edit connection", Width = 520, SizeToContent = SizeToContent.Height, Owner = this, WindowStartupLocation = WindowStartupLocation.CenterOwner, ResizeMode = ResizeMode.NoResize };
+        var dialog = new Window { Title = existing == null ? "Add connection" : "Edit connection", Width = 520, SizeToContent = SizeToContent.Height, Owner = DialogOwner, WindowStartupLocation = WindowStartupLocation.CenterOwner, ResizeMode = ResizeMode.NoResize };
         dialog.SetResourceReference(StyleProperty, typeof(Window));
         var panel = new StackPanel { Margin = new Thickness(18) };
         var name = new TextBox { Text = profile.Name };
@@ -149,7 +149,7 @@ public sealed class NetworkConnectionsWindow : Window
         void Add(Panel p, string label, UIElement control) { p.Children.Add(new TextBlock { Text = label, Margin = new Thickness(0, 8, 0, 2) }); p.Children.Add(control); }
         Add(panel, "Name", name); Add(panel, "Type", type);
         Add(proxyPanel, "Proxy address (host name or IP)", host); Add(proxyPanel, "Port", port); Add(proxyPanel, "Username (optional)", user); Add(proxyPanel, "Password (optional)", password); proxyPanel.Children.Add(passwordNote);
-        Add(wgPanel, "WireGuard configuration (import new ones in Settings › Browser & VPN)", wireguard);
+        Add(wgPanel, "WireGuard configuration (import new ones in Preferences › Network › NordVPN · WireGuard)", wireguard);
         wgPanel.Children.Add(new TextBlock { Text = vpnProfiles.Count == 0 ? "No configuration is imported yet." : "NordVPN and other providers' standard WireGuard files work. For other providers, AutoWeaver verifies that traffic goes through the tunnel but cannot verify the provider.", Foreground = Muted, FontSize = 11, TextWrapping = TextWrapping.Wrap });
         panel.Children.Add(proxyPanel); panel.Children.Add(wgPanel); panel.Children.Add(directNote);
         void Show() { var t = (string)((ComboBoxItem)type.SelectedItem).Tag; proxyPanel.Visibility = t is "http" or "https" or "socks5" ? Visibility.Visible : Visibility.Collapsed; wgPanel.Visibility = t == "wireguard" ? Visibility.Visible : Visibility.Collapsed; directNote.Visibility = t == "direct" ? Visibility.Visible : Visibility.Collapsed; }

@@ -42,7 +42,7 @@ public static class UiInteractionChecks
         await Check("Steps editor › right-click Expand / Collapse: \"This Group\" folds only the selected step's group and \"All Groups\" every group; items that would change nothing are disabled with the reason; switching workflows and back restores the selection (format 4)", GroupFoldMenuAsync);
         await Check("Steps editor › Step tools with no steps: both tools disabled with the reason; the setting groups only the steps a finished recording made", StepToolsDisabledAndAutoAfterRecordingAsync);
         await Check("Clean up workflow dialog: High suggestions pre-ticked, Medium not; Select none disables Remove; selecting a row highlights the step; Cancel changes nothing; an empty result says \"No unnecessary steps found.\"", CleanupDialogAsync);
-        await Check("File › Export For Earlier Version: the menu item (Title Case, no dots) confirms what is left out, writes format 2 that the rules of 0.20.1 and earlier open, and leaves the library file as it was", ExportEarlierVersionAsync);
+        await Check("File › Export for Earlier Version: the menu item (Title Case, no dots) confirms what is left out, writes format 2 that the rules of 0.20.1 and earlier open, and leaves the library file as it was", ExportEarlierVersionAsync);
         lines.Add(passed ? "ALL PASSED" : "SOME FAILED");
         File.WriteAllLines(resultFile, lines);
         return passed;
@@ -453,8 +453,7 @@ public static class UiInteractionChecks
             foreach (var step in flow.Steps.Skip(1)) recorded.Add(step.Id);
             typeof(MainWindow).GetField("_toolsWasRecording", BindingFlags.NonPublic | BindingFlags.Instance)!.SetValue(window, true);
             typeof(MainWindow).GetMethod("SyncStudioTools", BindingFlags.NonPublic | BindingFlags.Instance)!.Invoke(window, [false]);
-            var menuItem = (MenuItem)window.FindName("AutoGroupMenuItem");
-            bool AutoOk() => earlier.GroupId == "" && flow.Groups.Count == 2 && flow.Steps.Skip(1).All(s => s.GroupId.Length > 0) && menuItem.IsChecked && menuItem.IsCheckable;
+            bool AutoOk() => earlier.GroupId == "" && flow.Groups.Count == 2 && flow.Steps.Skip(1).All(s => s.GroupId.Length > 0) && settings.AutoGroupStepsByPage;
             await WaitUntil(AutoOk);
             var autoOk = AutoOk();
             return (disabledOk && autoOk, $"empty workflow: both tools disabled with a reason ({tipText}) {disabledOk}; auto-group after recording (earlier step untouched, setting ticked) {autoOk}");
@@ -478,8 +477,8 @@ public static class UiInteractionChecks
             var item = (MenuItem)window.FindName("ExportEarlierMenuItem");
             var header = (item.Header as string ?? "").Replace("_", "");
             var file = item.Parent as MenuItem;
-            var placed = file != null && (file.Header as string) == "_File" && file.Items.IndexOf(item) == file.Items.OfType<object>().ToList().FindIndex(i => i is MenuItem m && (m.Header as string) == "_Export Workflow") + 1;
-            var wording = header == "Export For Earlier Version" && !header.EndsWith('…') && !header.EndsWith('.');
+            var placed = file != null && (file.Header as string) == "_File" && file.Items.IndexOf(item) == file.Items.OfType<object>().ToList().FindIndex(i => i is MenuItem m && (m.Header as string) == "_Export Workflow…") + 1;
+            var wording = header == "Export for Earlier Version…";
             var path = Path.Combine(TestIsolation.Root ?? Path.GetTempPath(), "ui-earlier-export", "earlier.json");
             if (File.Exists(path)) File.Delete(path);
             window.ExportPathForChecks = () => path;

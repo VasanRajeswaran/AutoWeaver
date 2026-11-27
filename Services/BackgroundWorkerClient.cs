@@ -76,5 +76,7 @@ public sealed class BackgroundWorkerClient
     public void StopWorker() => _store.RequestStop();
     public void PauseSchedule(string workflowId) => _store.PauseSchedule(workflowId);
     public void DeleteSchedule(string workflowId) => _store.DeleteSchedule(workflowId);
+    public void DeleteScheduleById(string scheduleId) => _store.DeleteScheduleById(scheduleId);
+    public WorkflowSchedule? GetScheduleById(string scheduleId) => _store.GetScheduleById(scheduleId);
     public FileStream? TryAcquireRunLease() => _store.TryAcquireRunLease();
 }

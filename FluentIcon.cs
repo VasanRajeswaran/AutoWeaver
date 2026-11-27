@@ -105,6 +105,8 @@ public sealed class StepIconConverter : IValueConverter
         ["switchTab"] = "tabs_20_regular", ["closeTab"] = "dismiss_square_20_regular", ["expectPopup"] = "window_new_20_regular",
         ["waitPopup"] = "window_new_20_regular", ["upload"] = "arrow_upload_20_regular", ["download"] = "arrow_download_20_regular",
         ["waitDownload"] = "arrow_download_20_regular", ["dialog"] = "chat_bubbles_question_20_regular", ["agent"] = "sparkle_20_regular",
+        ["aiAgent"] = "sparkle_20_regular", ["apiRequest"] = "link_20_regular", ["setVariable"] = "braces_variable_20_regular", ["condition"] = "arrow_shuffle_20_regular",
+        ["dataFetch"] = "clipboard_text_ltr_20_regular", ["changeDetect"] = "eye_20_regular", ["downloadFile"] = "arrow_download_20_regular", ["drag"] = "hand_left_20_regular",
     };
 
     public object? Convert(object? value, Type targetType, object? parameter, CultureInfo culture) =>

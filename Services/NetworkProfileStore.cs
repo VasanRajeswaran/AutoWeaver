@@ -7,7 +7,7 @@ namespace AutoWeaver.Services;
 // 0.20.6: moved out of NetworkProfiles.cs unchanged (plus the settings-package helpers at the end of the store), so
 // the unit tests can use the store without the route and firewall code.
 /// <summary>
-/// A network connection a workflow can use (Settings › Network &amp; Connections). Types:
+/// A network connection a workflow can use (Preferences › Network &amp; Connections). Types:
 /// <list type="bullet">
 /// <item><b>direct</b>: the computer's normal internet connection, no VPN or proxy protection. Only when explicitly allowed.</item>
 /// <item><b>wireguard</b>: an imported WireGuard configuration (NordVPN or another provider) through the browser-only tunnel.</item>

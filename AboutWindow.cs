@@ -5,12 +5,11 @@ using System.Windows.Controls;
 using System.Windows.Documents;
 using System.Windows.Media;
 using AutoWeaver.Services;
-using System.Windows.Media.Animation;
 
 namespace AutoWeaver;
 
 /// <summary>
-/// About AutoWeaver: the app icon (which flips in on the first visit of a session), the version, the browser
+/// About AutoWeaver: the app icon (drawn on like the Studio's logo), the version, the browser
 /// engine and its updates, and the workflow folder.
 /// </summary>
 public sealed class AboutWindow : Window
@@ -118,17 +117,14 @@ public sealed class AboutWindow : Window
             Process.Start(new ProcessStartInfo(uri.AbsoluteUri) { UseShellExecute = true });
     }
 
-    /// <summary>Plays once per app session, on the first visit to About; clicking the icon replays it.</summary>
-    private static bool _flipShown;
-
     /// <summary>
-    /// The app icon. On the first About of a session it flips in: it turns edge-on twice like a coin spun
-    /// on its vertical axis, then settles with a small bounce. Cheap: one transform, about a second and a half.
+    /// The app icon, drawn on with the same pen animation as the logo in the Studio's empty browser (LogoAnimation),
+    /// followed here by a soft glow. Plays each time About opens; clicking the icon plays it again.
     /// </summary>
-    private FrameworkElement Logo()
+    private static FrameworkElement Logo()
     {
         var path = Path.Combine(AppContext.BaseDirectory, "Assets", "AutoWeaver.png");
-        var image = new Image { Width = 104, Height = 104, HorizontalAlignment = HorizontalAlignment.Center, Cursor = System.Windows.Input.Cursors.Hand, ToolTip = "AutoWeaver" };
+        var image = new Image { Width = 104, Height = 104, HorizontalAlignment = HorizontalAlignment.Center, Cursor = System.Windows.Input.Cursors.Hand, ToolTip = "AutoWeaver", Opacity = 0 };
         RenderOptions.SetBitmapScalingMode(image, BitmapScalingMode.HighQuality);
         try
         {
@@ -137,37 +133,8 @@ public sealed class AboutWindow : Window
             image.Source = source;
         }
         catch (Exception ex) when (ex is IOException or UriFormatException or NotSupportedException or UnauthorizedAccessException) { image.Visibility = Visibility.Collapsed; }
-        var scale = new ScaleTransform(1, 1);
-        image.RenderTransformOrigin = new Point(.5, .5);
-        image.RenderTransform = scale;
-        void Flip()
-        {
-            static KeyTime At(double seconds) => KeyTime.FromTimeSpan(TimeSpan.FromSeconds(seconds));
-            var turn = new DoubleAnimationUsingKeyFrames { Duration = TimeSpan.FromSeconds(1.45) };
-            var ease = new SineEase { EasingMode = EasingMode.EaseInOut };
-            turn.KeyFrames.Add(new DiscreteDoubleKeyFrame(0, At(0)));
-            turn.KeyFrames.Add(new EasingDoubleKeyFrame(1, At(.2), ease));
-            turn.KeyFrames.Add(new EasingDoubleKeyFrame(0, At(.38), ease));
-            turn.KeyFrames.Add(new EasingDoubleKeyFrame(1, At(.58), ease));
-            turn.KeyFrames.Add(new EasingDoubleKeyFrame(0, At(.8), ease));
-            turn.KeyFrames.Add(new EasingDoubleKeyFrame(1, At(1.45), new ElasticEase { EasingMode = EasingMode.EaseOut, Oscillations = 1, Springiness = 5 }));
-            var bounce = new DoubleAnimationUsingKeyFrames { Duration = TimeSpan.FromSeconds(1.45) };
-            bounce.KeyFrames.Add(new DiscreteDoubleKeyFrame(.86, At(0)));
-            bounce.KeyFrames.Add(new EasingDoubleKeyFrame(1.06, At(.8), ease));
-            bounce.KeyFrames.Add(new EasingDoubleKeyFrame(1, At(1.45), new BackEase { EasingMode = EasingMode.EaseOut, Amplitude = .5 }));
-            var fade = new DoubleAnimation(0, 1, TimeSpan.FromSeconds(.25));
-            foreach (var timeline in new Timeline[] { turn, bounce, fade }) Timeline.SetDesiredFrameRate(timeline, 60);
-            scale.BeginAnimation(ScaleTransform.ScaleXProperty, turn);
-            scale.BeginAnimation(ScaleTransform.ScaleYProperty, bounce);
-            image.BeginAnimation(OpacityProperty, fade);
-        }
-        image.MouseLeftButtonUp += (_, _) => Flip();
-        if (!_flipShown)
-        {
-            _flipShown = true;
-            image.Opacity = 0; scale.ScaleX = 0;
-            Loaded += (_, _) => Flip();
-        }
+        image.MouseLeftButtonUp += (_, _) => LogoAnimation.Play(image, glow: true);
+        LogoAnimation.Play(image, glow: true);   // hidden until the pen starts drawing
         return image;
     }
 }

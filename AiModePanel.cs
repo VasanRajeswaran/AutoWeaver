@@ -378,8 +378,8 @@ public sealed partial class AiModePanel : Border
     {
         FrameworkElement block = user ? new TextBlock { Text = text, TextWrapping = TextWrapping.Wrap, FontSize = 13, LineHeight = 19 } : new AiAnswerText(text);
         var bubble = user
-            ? new Border { Child = block, Tag = who, Padding = new Thickness(10, 7, 10, 7), Margin = new Thickness(40, 8, 0, 4), CornerRadius = new CornerRadius(8), Background = UiTheme.Raised, BorderBrush = UiTheme.Line, BorderThickness = new Thickness(1), HorizontalAlignment = HorizontalAlignment.Right }
-            : new Border { Child = block, Tag = who, Padding = new Thickness(10, 2, 4, 2), Margin = new Thickness(0, 6, 8, 4), BorderBrush = UiTheme.Accent, BorderThickness = new Thickness(2, 0, 0, 0) };
+            ? new Border { Child = block, Tag = who, Padding = new Thickness(10, 7, 10, 7), Margin = new Thickness(40, 8, 0, 4), CornerRadius = new CornerRadius(6), Background = UiTheme.Raised, BorderBrush = UiTheme.Line, BorderThickness = new Thickness(1), HorizontalAlignment = HorizontalAlignment.Right }
+            : new Border { Child = block, Tag = who, Padding = new Thickness(2, 2, 4, 2), Margin = new Thickness(0, 6, 8, 4) };   // the answer reads as page text: no accent line
         _messages.Children.Add(bubble);
         TrimConversation();
         _suggestions.Children.Clear();
@@ -556,7 +556,7 @@ public sealed partial class AiModePanel : Border
         approve.Click += (_, _) => tcs.TrySetResult(true);
         reject.Click += (_, _) => tcs.TrySetResult(false);
         row.Children.Add(approve); row.Children.Add(reject); card.Children.Add(row);
-        _approval.Child = card; _approval.Padding = new Thickness(12, 10, 12, 10); _approval.CornerRadius = new CornerRadius(10);
+        _approval.Child = card; _approval.Padding = new Thickness(12, 10, 12, 10); _approval.CornerRadius = new CornerRadius(6);
         _approval.BorderBrush = Warn; _approval.BorderThickness = new Thickness(1); _approval.Background = UiTheme.BannerFor(UiStatus.Warning);
         _approval.Visibility = Visibility.Visible;
         return await tcs.Task.ContinueWith(t => { Dispatcher.Invoke(() => { _approval.Visibility = Visibility.Collapsed; _pendingApproval = null; }); return t.Result; }, TaskScheduler.Default);

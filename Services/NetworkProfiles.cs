@@ -36,13 +36,13 @@ public static class NetworkRoutes
         var id = !string.IsNullOrEmpty(workflow.NetworkProfileId) ? workflow.NetworkProfileId : settings.DefaultProfileId;
         if (string.IsNullOrEmpty(id)) return null;
         return settings.Profiles.FirstOrDefault(p => p.Id == id)
-            ?? throw new InvalidOperationException("This workflow's network connection was deleted. Choose another in Settings › Network & Connections. Nothing was started.");
+            ?? throw new InvalidOperationException("This workflow's network connection was deleted. Choose another in Preferences › Network › Connections. Nothing was started.");
     }
 
     public static void RequireAllowed(NetworkProfile profile, NetworkSettings settings)
     {
         if (profile.Type == "direct" && !settings.DirectConsent)
-            throw new InvalidOperationException("Direct Internet (no VPN or proxy protection) is not allowed yet. Allow it in Settings › Network & Connections first. Nothing was started.");
+            throw new InvalidOperationException("Direct Internet (no VPN or proxy protection) is not allowed yet. Allow it in Preferences › Network › Connections first. Nothing was started.");
         if (profile.Type == "direct" && FirewallEnforcement.Required())
             throw new InvalidOperationException("Direct Internet cannot be used while the network kill switch (firewall enforcement) is on. Use a WireGuard connection or an allowed proxy. Nothing was started.");
         if (profile.IsProxy && FirewallEnforcement.Required() && FirewallEnforcement.ProxyReachable(profile.Host, profile.Port) is { Ok: false } blocked)

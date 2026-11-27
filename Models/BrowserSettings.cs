@@ -31,7 +31,7 @@ public sealed class BrowserSettings
     /// (it starts again on demand). Background browsers always end with their run.
     /// </summary>
     public bool ReleaseUnusedBrowser { get; set; } = true;
-    /// <summary>Settings › "Auto-group recorded steps by page": when recording finishes, the new (ungrouped) steps are put in
+    /// <summary>Preferences › "Auto-group recorded steps by page": when recording finishes, the new (ungrouped) steps are put in
     /// groups by page (Page 1, Page 2, …). Off by default; the steps editor's Step tools menu can do it at any time.</summary>
     public bool AutoGroupStepsByPage { get; set; }
     [JsonIgnore] public UserAgentProfile? SelectedProfile => Profiles.FirstOrDefault(profile => profile.Id == SelectedProfileId);

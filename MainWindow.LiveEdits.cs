@@ -125,7 +125,6 @@ public partial class MainWindow
         foreach (var item in StepMenu.Items.OfType<MenuItem>()) item.IsEnabled = CommandAvailable(item);
         if (StepsList.ContextMenu is { } menu)
             foreach (var item in menu.Items.OfType<MenuItem>()) item.IsEnabled = CommandAvailable(item);
-        RunningEditNote.Visibility = _draft != null && ReferenceEquals(EditorPanel.DataContext, _draft) ? Visibility.Visible : Visibility.Collapsed;
     }
 
     private bool CommandAvailable(MenuItem item)
@@ -179,7 +178,6 @@ public partial class MainWindow
     {
         var target = EditTarget(Selected);
         if (!ReferenceEquals(EditorPanel.DataContext, target)) EditorPanel.DataContext = target;
-        RunningEditNote.Visibility = target != null && ReferenceEquals(target, _draft) ? Visibility.Visible : Visibility.Collapsed;
     }
 
     /// <summary>A step's Status changed: it may have started (the editor moves to its draft) or finished (the draft applies).</summary>

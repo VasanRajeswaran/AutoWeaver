@@ -30,33 +30,60 @@ public sealed class RecordsWindow : Window
         Title = "AutoWeaver · Datasets & Records"; Width = 1100; Height = 760; MinWidth = 760; MinHeight = 420; WindowStartupLocation = WindowStartupLocation.CenterOwner;
         var outer = new DockPanel { Margin = new Thickness(20, 16, 20, 16) };
         var header = new StackPanel();
-        header.Children.Add(new TextBlock { Text = "Datasets & Records", FontSize = 22, FontWeight = FontWeights.SemiBold });
+        header.Children.Add(UiTheme.PageTitle("Datasets & Records"));
         header.Children.Add(new TextBlock { Text = "Everything Data Fetch has saved as records, from all workflows. Search and filter, look at one record's history across captures, and export what is shown. The record files are only read, never changed.", Foreground = Muted, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 2, 0, 10) });
+        // Filters on one line: each with its label above; "Where field … contains …" is one filter, not two.
         var filters = new WrapPanel();
-        void Add(string label, UIElement control) { var s = new StackPanel { Margin = new Thickness(0, 0, 12, 6) }; s.Children.Add(new TextBlock { Text = label, Foreground = Muted, FontSize = 11 }); s.Children.Add(control); filters.Children.Add(s); }
-        Add("Search", _text); Add("Workflow", _workflow); Add("From", _from); Add("To", _to); Add("Field", _field); Add("contains", _fieldValue);
-        var search = new Button { Content = "Search", MinWidth = 90, Margin = new Thickness(0, 14, 8, 6), IsDefault = true }; search.SetResourceReference(StyleProperty, "Primary");
+        void Add(string label, UIElement control) { var s = new StackPanel { Margin = new Thickness(0, 0, 12, 6) }; s.Children.Add(new TextBlock { Text = label, Foreground = Muted, FontSize = 11, Margin = new Thickness(0, 0, 0, 2) }); s.Children.Add(control); filters.Children.Add(s); }
+        Add("Search", _text); Add("Workflow", _workflow); Add("From", _from); Add("To", _to);
+        var where = new StackPanel { Orientation = Orientation.Horizontal };
+        where.Children.Add(_field);
+        where.Children.Add(new TextBlock { Text = "contains", Foreground = Muted, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(8, 0, 8, 0) });
+        where.Children.Add(_fieldValue);
+        Add("Where field", where);
+        var search = new Button { Content = "Search", MinWidth = 84, Margin = new Thickness(0, 0, 8, 6), IsDefault = true, VerticalAlignment = VerticalAlignment.Bottom };
         search.Click += (_, _) => _ = ApplyAsync();
         filters.Children.Add(search);
-        var clear = new Button { Content = "Clear", MinWidth = 70, Margin = new Thickness(0, 14, 0, 6) };
+        var clear = new Button { Content = "Clear", MinWidth = 70, Margin = new Thickness(0, 0, 0, 6), VerticalAlignment = VerticalAlignment.Bottom };
         clear.Click += (_, _) => { _text.Clear(); _fieldValue.Clear(); _workflow.SelectedIndex = 0; _field.SelectedIndex = 0; _from.SelectedDate = _to.SelectedDate = null; _ = ApplyAsync(); };
         filters.Children.Add(clear);
         header.Children.Add(filters);
         DockPanel.SetDock(header, Dock.Top); outer.Children.Add(header);
-        var footer = new DockPanel { Margin = new Thickness(0, 8, 0, 0) };
-        var buttons = new WrapPanel();
-        Button Act(string text, Action click) { var b = new Button { Content = text, Margin = new Thickness(0, 0, 8, 0), MinWidth = 100 }; b.Click += (_, _) => { try { click(); } catch (Exception ex) { _status.Text = ex.Message; } }; buttons.Children.Add(b); return b; }
-        Act("History of the selected record", ShowHistory);
-        Act("Captures of this workflow", ShowVersions);
-        Act("Compare two captures", CompareCaptures);
-        Act("Current records", ShowCurrent);
-        Act("Duplicates", ShowDuplicates);
-        Act("Export with chosen fields", ExportMapped);
-        Act("Export CSV", () => Export("csv"));
-        Act("Export JSON", () => Export("json"));
-        Act("Retention", Retention);
-        Act("Reload", () => _ = ReloadAsync());
-        DockPanel.SetDock(buttons, Dock.Top); footer.Children.Add(buttons); footer.Children.Add(_status);
+
+        // Below the table: the views of the records on the left; export, retention and reload on the right.
+        var footer = new DockPanel { Margin = new Thickness(0, 10, 0, 0) };
+        var bar = new DockPanel();
+        Button Act(Panel host, string text, Action click, string? tip = null)
+        {
+            var b = new Button { Content = text, Margin = new Thickness(0, 0, 8, 0), ToolTip = tip };
+            b.SetResourceReference(StyleProperty, "Small");
+            b.Click += (_, _) => { try { click(); } catch (Exception ex) { _status.Text = ex.Message; } };
+            host.Children.Add(b); return b;
+        }
+        var views = new WrapPanel();
+        views.Children.Add(new TextBlock { Text = "Show", Foreground = Muted, FontSize = 12, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 8, 0) });
+        Act(views, "Current records", ShowCurrent, "The latest version of each record");
+        Act(views, "Duplicates", ShowDuplicates, "Records that appear more than once");
+        Act(views, "Record history", ShowHistory, "Every capture of the selected record");
+        Act(views, "Workflow captures", ShowVersions, "Every capture made by the selected record's workflow");
+        Act(views, "Compare captures…", CompareCaptures, "What changed between two captures");
+        var tools = new StackPanel { Orientation = Orientation.Horizontal };
+        var export = Act(tools, "Export ▾", () => { }, "Export the records shown");
+        var exportMenu = new ContextMenu { PlacementTarget = export, Placement = System.Windows.Controls.Primitives.PlacementMode.Bottom };
+        foreach (var (label, run) in new (string, Action)[] { ("CSV…", () => Export("csv")), ("JSON…", () => Export("json")), ("With Chosen Fields…", ExportMapped) })
+        {
+            var item = new MenuItem { Header = label };
+            item.Click += (_, _) => { try { run(); } catch (Exception ex) { _status.Text = ex.Message; } };
+            exportMenu.Items.Add(item);
+        }
+        export.ContextMenu = exportMenu;
+        export.Click += (_, _) => exportMenu.IsOpen = true;
+        Act(tools, "Retention…", Retention, "Remove records older than a chosen age");
+        var reload = Act(tools, "Reload", () => _ = ReloadAsync(), "Read the record files again");
+        reload.Margin = new Thickness(0);
+        DockPanel.SetDock(tools, Dock.Right); bar.Children.Add(tools); bar.Children.Add(views);
+        _status.SetResourceReference(TextBlock.ForegroundProperty, "Muted");
+        DockPanel.SetDock(bar, Dock.Top); footer.Children.Add(bar); footer.Children.Add(_status);
         DockPanel.SetDock(footer, Dock.Bottom); outer.Children.Add(footer);
         outer.Children.Add(_grid);
         Content = outer;

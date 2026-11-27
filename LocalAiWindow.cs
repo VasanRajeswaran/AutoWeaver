@@ -11,11 +11,11 @@ using AutoWeaver.Services.LocalAi;
 namespace AutoWeaver;
 
 /// <summary>
-/// Agents › Local AI: the built-in Local AI runtime and models. Opening this window loads nothing; downloads happen only
+/// Preferences › AI › Local AI: the built-in Local AI runtime and models. Opening this window loads nothing; downloads happen only
 /// when the user presses Install (through the protected update connection), and a model is loaded only when an AI
 /// request needs it. Capabilities are shown as AutoWeaver measured them on this PC: Verified, Unsupported or Untested.
 /// </summary>
-public sealed class LocalAiWindow : Window
+public sealed class LocalAiWindow : HostableWindow
 {
     private readonly StackPanel _models = new();
     private readonly TextBlock _runtime = new() { TextWrapping = TextWrapping.Wrap };
@@ -35,7 +35,7 @@ public sealed class LocalAiWindow : Window
         SetResourceReference(StyleProperty, typeof(Window));
         Title = "AutoWeaver · Local AI"; Width = 860; Height = 820; MinWidth = 640; MinHeight = 560; WindowStartupLocation = WindowStartupLocation.CenterOwner;
         var body = new StackPanel { Margin = new Thickness(24, 20, 24, 12) };
-        body.Children.Add(new TextBlock { Text = "Local AI", FontSize = 22, FontWeight = FontWeights.SemiBold });
+        body.Children.Add(UiTheme.PageTitle("Local AI"));
         body.Children.Add(Muted("Run a small AI model on this computer, for AI Mode, AI Agent steps and (where it proves reliable) AI Recovery. No Python or separate install is needed. "
             + "Requests stay on this PC (127.0.0.1). Downloading the runtime or a model needs your click, and uses the same protected connection as engine updates. "
             + "A model is loaded only when a request needs it, and unloaded again after the warm time below."));
@@ -78,7 +78,7 @@ public sealed class LocalAiWindow : Window
         var import = Action("Import a GGUF file", async ct =>
         {
             var dialog = new Microsoft.Win32.OpenFileDialog { Filter = "GGUF models (*.gguf)|*.gguf" };
-            if (dialog.ShowDialog(this) != true) return;
+            if (dialog.ShowDialog(DialogOwner) != true) return;
             var m = await LocalAiInstaller.ImportModelAsync(dialog.FileName, "", Log, ct);
             Log($"Imported {m.Name} ({m.Bytes / 1048576} MB). Its capabilities are untested until you run the test.");
         });
@@ -235,7 +235,7 @@ public sealed class LocalAiWindow : Window
             }));
             buttons.Children.Add(Action("Remove", async ct =>
             {
-                if (UiDialog.Show(this, $"Remove {installed.Name}? This frees {installed.Bytes / 1048576} MB. It can be downloaded again.", "Remove model", MessageBoxButton.OKCancel) != MessageBoxResult.OK) return;
+                if (UiDialog.Show(DialogOwner, $"Remove {installed.Name}? This frees {installed.Bytes / 1048576} MB. It can be downloaded again.", "Remove model", MessageBoxButton.OKCancel) != MessageBoxResult.OK) return;
                 if (LocalAiRuntime.Shared.LoadedModel == installed.Id) await LocalAiRuntime.Shared.StopAsync();
                 await Task.Run(() => LocalAiInstaller.RemoveModel(installed.Id));
                 Log($"Removed {installed.Name}.");

@@ -82,10 +82,10 @@ public sealed class BrowserSettingsStore
     {
         if (!File.Exists(FilePath)) throw new InvalidDataException("Open AutoWeaver once to initialize the user-agent profiles before running automatic jobs.");
         using var stream = File.OpenRead(FilePath);
-        if (stream.Length > MaximumFileBytes) throw new InvalidDataException("Browser settings are too large. Review Browser & VPN before running.");
+        if (stream.Length > MaximumFileBytes) throw new InvalidDataException("Browser settings are too large. Review Preferences › Browser before running.");
         BrowserSettings settings;
         try { settings = JsonSerializer.Deserialize<BrowserSettings>(stream, Json) ?? throw new InvalidDataException("Browser settings are empty."); }
-        catch (JsonException) { throw new InvalidDataException("Browser settings are damaged. Review Browser & VPN before running; no connection was started."); }
+        catch (JsonException) { throw new InvalidDataException("Browser settings are damaged. Review Preferences › Browser before running; no connection was started."); }
         Validate(settings);
         return settings;
     }

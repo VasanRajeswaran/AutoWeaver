@@ -4,6 +4,7 @@
     <!-- One design system for every window (docs/DESIGN-SYSTEM.md); icons are Fluent UI System Icons (see FluentIcon). -->
     <ResourceDictionary.MergedDictionaries><ResourceDictionary Source="Themes/DesignSystem.xaml"/></ResourceDictionary.MergedDictionaries>
     <ui:StepIconConverter x:Key="StepIcon"/>
+    <ui:StepKindBrushConverter x:Key="StepKindBrush"/>
    </ResourceDictionary>
   </Application.Resources>
 </Application>

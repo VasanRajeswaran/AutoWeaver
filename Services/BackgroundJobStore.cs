@@ -88,7 +88,7 @@ public sealed class BackgroundJobStore
         {
             if (entry == null || !IsId(entry.RequestId) || !SafeAlias(entry.BrowserProfile)) throw new InvalidDataException("A background schedule is invalid.");
             ScheduleStore.Validate(entry.Schedule);
-            if (!ids.Add(entry.Schedule.WorkflowId)) throw new InvalidDataException("A workflow has duplicate background schedules.");
+            if (!ids.Add(entry.Schedule.Id)) throw new InvalidDataException("Two background schedules share an ID.");
         }
     }
     private static bool IsId(string? value) => value?.Length == 32 && Guid.TryParseExact(value, "N", out _);
@@ -204,9 +204,15 @@ public sealed class BackgroundJobStore
     public BackgroundWorkerStatus GetStatus() { using var lease = AcquireLock(); return ReadState().Worker; }
     /// <summary>Every saved schedule from one read of the queue.</summary>
     public IReadOnlyList<WorkflowSchedule> GetSchedules() { using var lease = AcquireLock(); return ReadState().Schedules.Select(s => s.Schedule).ToArray(); }
+    /// <summary>A workflow's first schedule (a workflow may have several since 0.21; see <see cref="GetScheduleById"/>).</summary>
     public WorkflowSchedule? GetSchedule(string workflowId)
     {
         using var lease = AcquireLock(); return ReadState().Schedules.FirstOrDefault(s => s.Schedule.WorkflowId == workflowId)?.Schedule;
+    }
+    /// <summary>One schedule by its own ID.</summary>
+    public WorkflowSchedule? GetScheduleById(string scheduleId)
+    {
+        using var lease = AcquireLock(); return ReadState().Schedules.FirstOrDefault(s => string.Equals(s.Schedule.Id, scheduleId, StringComparison.OrdinalIgnoreCase))?.Schedule;
     }
     /// <param name="now">The clock for reconciling today's plan (tests); the current time otherwise.</param>
     /// <param name="scheduler">The planner (tests give one with a fixed time zone and seed).</param>
@@ -215,7 +221,9 @@ public sealed class BackgroundJobStore
         ValidateRequest(request); ScheduleStore.Validate(settings);
         if (settings.WorkflowId != request.Workflow.Id || request.ProfileSession) throw new InvalidDataException("The schedule must refer to this workflow, not a profile session.");
         using var lease = AcquireLock(); var state = ReadState();
-        var entry = state.Schedules.FirstOrDefault(s => s.Schedule.WorkflowId == settings.WorkflowId);
+        // Matched by the schedule's own ID: a workflow may have several schedules (0.21).
+        var entry = state.Schedules.FirstOrDefault(s => string.Equals(s.Schedule.Id, settings.Id, StringComparison.OrdinalIgnoreCase));
+        if (entry != null && entry.Schedule.WorkflowId != settings.WorkflowId) throw new InvalidDataException("A saved schedule cannot move to another workflow; create a new one.");
         var existed = entry != null;
         if (entry == null)
         {
@@ -303,31 +311,41 @@ public sealed class BackgroundJobStore
         else job.Message = job.Status == BackgroundJobStatus.Paused ? "Cancellation requested; the paused run is ending and its browser is closing." : "Cancellation requested; the browser is closing.";
         SaveState(state, collectRequests: true);
     }
+    /// <summary>Switches off every schedule of a workflow.</summary>
     public void PauseSchedule(string workflowId)
     {
         using var lease = AcquireLock(); var state = ReadState();
-        var entry = state.Schedules.FirstOrDefault(s => s.Schedule.WorkflowId == workflowId);
-        if (entry == null) return;
-        entry.Schedule.Enabled = false; entry.Schedule.PauseReason = "Paused from the studio.";
-        foreach (var job in state.Jobs.Where(j => j.ScheduleId == entry.Schedule.Id && IsUnfinished(j)))
+        var entries = state.Schedules.Where(s => s.Schedule.WorkflowId == workflowId).ToArray();
+        if (entries.Length == 0) return;
+        foreach (var entry in entries)
         {
-            job.CancelRequested = true;
-            if (job.Status == BackgroundJobStatus.Pending) Finish(state, job, BackgroundJobStatus.Cancelled, DateTimeOffset.UtcNow, "Schedule paused before execution.");
+            entry.Schedule.Enabled = false; entry.Schedule.PauseReason = "Paused from the studio.";
+            foreach (var job in state.Jobs.Where(j => j.ScheduleId == entry.Schedule.Id && IsUnfinished(j)))
+            {
+                job.CancelRequested = true;
+                if (job.Status == BackgroundJobStatus.Pending) Finish(state, job, BackgroundJobStatus.Cancelled, DateTimeOffset.UtcNow, "Schedule paused before execution.");
+            }
         }
         SaveState(state, collectRequests: true);
     }
-    /// <summary>Removes a workflow's schedule. A run of it that is in progress is asked to stop; queued ones are cancelled.</summary>
-    public void DeleteSchedule(string workflowId)
+    /// <summary>Removes every schedule of a workflow (the workflow was deleted). Runs in progress are asked to stop; queued ones are cancelled.</summary>
+    public void DeleteSchedule(string workflowId) => RemoveSchedules(s => s.WorkflowId == workflowId);
+    /// <summary>Removes one schedule by its own ID; the workflow's other schedules stay.</summary>
+    public void DeleteScheduleById(string scheduleId) => RemoveSchedules(s => string.Equals(s.Id, scheduleId, StringComparison.OrdinalIgnoreCase));
+    private void RemoveSchedules(Func<WorkflowSchedule, bool> which)
     {
         using var lease = AcquireLock(); var state = ReadState();
-        var entry = state.Schedules.FirstOrDefault(s => s.Schedule.WorkflowId == workflowId);
-        if (entry == null) return;
-        foreach (var job in state.Jobs.Where(j => j.ScheduleId == entry.Schedule.Id && IsUnfinished(j)))
+        var entries = state.Schedules.Where(s => which(s.Schedule)).ToArray();
+        if (entries.Length == 0) return;
+        foreach (var entry in entries)
         {
-            job.CancelRequested = true;
-            if (job.Status == BackgroundJobStatus.Pending) Finish(state, job, BackgroundJobStatus.Cancelled, DateTimeOffset.UtcNow, "Schedule deleted before execution.");
+            foreach (var job in state.Jobs.Where(j => j.ScheduleId == entry.Schedule.Id && IsUnfinished(j)))
+            {
+                job.CancelRequested = true;
+                if (job.Status == BackgroundJobStatus.Pending) Finish(state, job, BackgroundJobStatus.Cancelled, DateTimeOffset.UtcNow, "Schedule deleted before execution.");
+            }
+            state.Schedules.Remove(entry);
         }
-        state.Schedules.Remove(entry);
         SaveState(state, collectRequests: true);
     }
     public void RequestStop()
@@ -382,6 +400,18 @@ public sealed class BackgroundJobStore
         if (changed) SaveState(state);
     }
 
+    /// <summary>
+    /// 0.21: the Studio is running one of its own scheduled runs (it holds the run lease), so nothing here can start: runs
+    /// that come due meanwhile wait for it and start straight after it instead of being missed for being late.
+    /// </summary>
+    public void HoldBehindStudioRun(DateTimeOffset now)
+    {
+        using var lease = AcquireLock(); var state = ReadState();
+        var changed = false;
+        foreach (var entry in state.Schedules) changed |= RandomDailyScheduler.HoldBehindRun(entry.Schedule, now, "A scheduled run in the Studio");
+        if (changed) SaveState(state);
+    }
+
     public BackgroundJob? ClaimNext(DateTimeOffset now, RandomDailyScheduler? scheduler = null)
     {
         using var lease = AcquireLock(); var state = ReadState();
@@ -415,7 +445,8 @@ public sealed class BackgroundJobStore
         foreach (var stale in state.Jobs.Where(j => j.Status == BackgroundJobStatus.Pending && j.ScheduleId != null).ToArray())
         {
             var entry = state.Schedules.FirstOrDefault(s => s.Schedule.Id == stale.ScheduleId);
-            if (entry == null || !entry.Schedule.Enabled || entry.Schedule.PlanEndsAt <= now)
+            var heldRun = entry?.Schedule.Slots.FirstOrDefault(slot => slot.Id == stale.ScheduledRunId) is { HeldBehindRun: true, Status: ScheduledRunStatus.Running };
+            if (entry == null || !entry.Schedule.Enabled || entry.Schedule.PlanEndsAt <= now && !heldRun)
             { Finish(state, stale, BackgroundJobStatus.Cancelled, now, "Scheduled window ended before execution."); changed = true; }
             else if (stale.ScheduleRevision != entry.Schedule.Revision
                 || entry.Schedule.Slots.FirstOrDefault(slot => slot.Id == stale.ScheduledRunId)?.Status != ScheduledRunStatus.Running)
@@ -455,6 +486,8 @@ public sealed class BackgroundJobStore
         {
             if (entry.Schedule.WorkerRevision != entry.Schedule.Revision) { entry.Schedule.WorkerRevision = entry.Schedule.Revision; noted = true; }
             if (activeJobId == null && idleMessage != null) noted |= RandomDailyScheduler.NoteWaiting(entry.Schedule, now, idleMessage);
+            // 0.21: a run that comes due while this job is still going waits for it and starts straight after it.
+            if (active != null && IsActive(active)) noted |= RandomDailyScheduler.HoldBehindRun(entry.Schedule, now, $"'{active.WorkflowName}'");
         }
         var cancel = state.Worker.StopRequested || active?.CancelRequested == true;
         control = new BackgroundJobControl(cancel, active != null && active.PauseRequested && IsActive(active), PauseLimit(state));

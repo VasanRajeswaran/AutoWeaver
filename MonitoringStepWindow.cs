@@ -64,7 +64,7 @@ public sealed partial class MonitoringStepWindow : Window
         Title = "AutoWeaver · " + kind.Title; Width = 900; Height = 860; MinWidth = 640; MinHeight = 480; WindowStartupLocation = WindowStartupLocation.CenterOwner;
         var outer = new DockPanel { Margin = new Thickness(22, 18, 22, 16) };
         var header = new StackPanel();
-        header.Children.Add(new TextBlock { Text = kind.Title, FontSize = 22, FontWeight = FontWeights.SemiBold });
+        header.Children.Add(UiTheme.PageTitle(kind.Title));
         header.Children.Add(new TextBlock { Text = kind.Purpose, TextWrapping = TextWrapping.Wrap, Foreground = Muted, Margin = new Thickness(0, 4, 0, 10) });
         DockPanel.SetDock(header, Dock.Top); outer.Children.Add(header);
         var footer = new DockPanel { Margin = new Thickness(0, 10, 0, 0) };

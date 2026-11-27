@@ -16,7 +16,7 @@ public partial class MainWindow
         {
             if (_aiMode != null) return _aiMode;
             _aiMode = new AiModePanel(() => _ready && _engine.IsStarted ? _engine.CreateAiModeBrowser() : null, () => _engine.IsRunning,
-                () => new AiCompletionAgentsWindow(StudioAiRoute, "Agents") { Owner = this }.ShowDialog());
+                () => OpenSettings("ai-agents"));
             _aiMode.StateChanged += AiModeStateChanged;
             // Opening the panel never starts a browser; a request does, and holds it while the AI works.
             _aiMode.AcquireBrowser = purpose => StudioLeaseAsync(purpose);

@@ -237,7 +237,7 @@ public static class AiProviders
         ("anthropic", "Anthropic Claude", "The Anthropic API with your API key. Models are discovered from your account."),
         ("gemini", "Google Gemini", "The Gemini API with your API key. Models are discovered from your account."),
         ("openai-compatible", "OpenAI-compatible or local server", "Any server with the OpenAI chat-completions interface: OpenRouter, a hosted gateway, or a local server such as Ollama or LM Studio."),
-        ("local-ai", "Built-in Local AI (this PC)", "A model run by AutoWeaver on this computer (Agents › Local AI): no Python or separate install; nothing leaves the PC. Small models are fast but limited."),
+        ("local-ai", "Built-in Local AI (this PC)", "A model run by AutoWeaver on this computer (Preferences › AI › Local AI): no Python or separate install; nothing leaves the PC. Small models are fast but limited."),
     ];
 
     /// <summary>

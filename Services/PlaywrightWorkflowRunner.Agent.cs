@@ -43,6 +43,7 @@ public sealed partial class PlaywrightWorkflowRunner
     /// <summary>Launches the background browser; a launch that completes after cancellation is closed, never abandoned.</summary>
     internal static async Task<IBrowserContext> LaunchBackgroundContextAsync(IPlaywright playwright, string browserDirectory, BrowserTypeLaunchPersistentContextOptions options, CancellationToken ct)
     {
+        BrowserUserAgent.Prepare(options);
         IBrowserContext context;
         try
         {

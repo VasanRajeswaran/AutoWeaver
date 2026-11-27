@@ -150,7 +150,9 @@ public sealed class BrowserLifecycle
     /// Releases the browser if nothing holds it and no session needs preserving (after the grace period). Called when
     /// the last lease ends and when the host returns the browser to its empty state (for example "Close page").
     /// </summary>
-    public async Task ReleaseIfUnusedAsync(string why, bool immediately = false)
+    /// <param name="evenIfKeptRunning">Release even when the host keeps the browser running between uses (the end of a
+    /// run: its page has been emptied, so nothing is lost, and the Studio returns to its logo).</param>
+    public async Task ReleaseIfUnusedAsync(string why, bool immediately = false, bool evenIfKeptRunning = false)
     {
         CancellationTokenSource idle;
         lock (_gate)
@@ -169,7 +171,7 @@ public sealed class BrowserLifecycle
         // That throw escaped this fire-and-forget task unobserved; now an unanswerable question keeps the browser (the
         // window's own close disposes it) and is logged.
         bool keep;
-        try { keep = !_enabled() || _sessionNeeded(); }
+        try { keep = (!evenIfKeptRunning && !_enabled()) || _sessionNeeded(); }
         catch (Exception ex) { Log?.Invoke($"{Name} browser: kept (whether it is still needed could not be checked: {ex.Message})."); return; }
         if (keep) return;
         Task stopTask;

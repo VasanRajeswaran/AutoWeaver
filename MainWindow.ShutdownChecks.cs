@@ -94,7 +94,7 @@ public partial class MainWindow
             var vpnItems = vpnMenu.Items.OfType<System.Windows.Controls.MenuItem>().Select(item => (string)item.Header).ToList();
             if (window._engine.Vpn.State != Services.BrowserVpnState.Running && !vpnItems.Contains("Turn On VPN")) throw new InvalidOperationException("The IP menu does not offer Turn on VPN: " + string.Join(", ", vpnItems));
             var agentMenu = new System.Windows.Controls.ContextMenu(); window.FillUserAgentMenu(agentMenu);
-            var agents = agentMenu.Items.OfType<System.Windows.Controls.MenuItem>().Where(item => item.IsEnabled && item.Header is string h && h != "Edit User Agents").ToList();
+            var agents = agentMenu.Items.OfType<System.Windows.Controls.MenuItem>().Where(item => item.IsEnabled && item.Header is string h && h != "User Agent Preferences…").ToList();
             if (agents.Count != window._browserSettings.Profiles.Count || agents.Count(item => item.IsChecked) != 1)
                 throw new InvalidOperationException($"The user-agent menu lists {agents.Count} of {window._browserSettings.Profiles.Count} profiles with {agents.Count(item => item.IsChecked)} ticked.");
             await System.IO.File.WriteAllTextAsync(file, "passed");
@@ -253,12 +253,16 @@ public partial class MainWindow
     internal void PreviewGroups()
     {
         WorkflowStep Step(string name, string kind = "click") => new() { Kind = kind, Label = name, Selector = "#" + name, Url = "https://example.test/" };
-        var flow = new Workflow { Name = "Groups preview", StartUrl = "https://example.test/", Steps = new(new[] { Step("Open site", "navigate"), Step("Email", "fill"), Step("Password", "fill"), Step("Sign in"), Step("Search", "fill"), Step("Open result") }) };
+        var flow = new Workflow { Name = "Groups preview", StartUrl = "https://example.test/", Steps = new(new[] { Step("Open site", "navigate"), Step("Email", "fill"), Step("Password", "fill"), Step("Sign in"), Step("Search", "fill"), Step("Open result"), Step("Wait for results", "waitFor"), Step("Scroll list", "scroll"), Step("Check total", "assertText"), Step("Summarise page", "aiAgent"), Step("Send to API", "apiRequest"), Step("Pause 2 s", "wait"), Step("Capture", "screenshot") }) };
         var login = new StepGroup { Name = "Login", Color = StepGrouping.NextColor(flow) }; flow.Groups.Add(login);
         StepGrouping.Assign(flow, [flow.Steps[1], flow.Steps[2], flow.Steps[3]], login.Id);
         var search = new StepGroup { Name = "Search", Color = StepGrouping.NextColor(flow) }; flow.Groups.Add(search);
         StepGrouping.Assign(flow, [flow.Steps[4], flow.Steps[5]], search.Id);
+        var nest = new StepNest { Name = "Pick a check", Mode = StepNests.RandomMode, Collapsed = false }; flow.Nests.Add(nest);   // an expanded randomized nest, for the preview
+        flow.Steps[7].NestId = nest.Id; flow.Steps[8].NestId = nest.Id;
+        flow.Steps[2].ApiEndpoint = "https://api.example.test/password";   // an API value, for its badge
         SetWorkflow(flow);
+        StepsList.SelectedIndex = 3;   // a selected row, for the preview
     }
 
     internal void PreviewLog(params string[] lines)

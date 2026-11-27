@@ -19,8 +19,8 @@ public static class ScheduleWindowChecks
         public string? CurrentWorkflowId => Library.FirstOrDefault()?.Id;
         public IReadOnlyList<ScheduleWorkflow> Workflows() => Library.Select(flow => new ScheduleWorkflow(flow.Id, flow.Name)).ToList();
         public void Refresh() { }
-        public void Save(WorkflowSchedule schedule) { ScheduleStore.Validate(schedule); Items.RemoveAll(s => s.WorkflowId == schedule.WorkflowId); Items.Add(schedule); ScheduleStore.Validate(Items); }
-        public void Delete(WorkflowSchedule schedule) => Items.RemoveAll(s => s.WorkflowId == schedule.WorkflowId);
+        public void Save(WorkflowSchedule schedule) { ScheduleStore.Validate(schedule); Items.RemoveAll(s => s.Id == schedule.Id); Items.Add(schedule); ScheduleStore.Validate(Items); }
+        public void Delete(WorkflowSchedule schedule) => Items.RemoveAll(s => s.Id == schedule.Id);
         public Workflow? LoadWorkflow(string workflowId) => Library.FirstOrDefault(flow => flow.Id == workflowId);
         public void ImportWorkflow(Workflow workflow) { Library.RemoveAll(flow => flow.Id == workflow.Id); Library.Add(workflow); }
         public void Log(string message) => Messages.Add(message);
@@ -225,7 +225,7 @@ public static class ScheduleWindowChecks
 
             var package = WeaverFile.Unpack(WeaverFile.Pack([new WeaverItem { Schedule = a, Workflow = orders }, new WeaverItem { Schedule = b }, new WeaverItem { Schedule = Weekly(Flow("Unknown elsewhere"), 10, true, Fixed(DayOfWeek.Monday, "08:00")) }], "export-check"), "export-check");
             var plan = SchedulerWindow.PlanImport(package, host.Workflows(), id => host.LoadWorkflow(id) != null, host.Items);
-            Check(plan.Count == 3 && plan[0].Target?.Id == orders.Id && plan[0].Description.Contains("replaces the saved workflow") && plan[0].Description.Contains("replaces its current schedule"), "Import with a workflow was planned wrongly: " + plan[0].Description);
+            Check(plan.Count == 3 && plan[0].Target?.Id == orders.Id && plan[0].Description.Contains("replaces the saved workflow") && plan[0].Description.Contains("added beside its other schedules"), "Import with a workflow was planned wrongly: " + plan[0].Description);
             Check(plan[1].Target?.Id == survey.Id && plan[1].Description.Contains("settings only"), "Settings-only import did not match its workflow.");
             Check(plan[2].Target == null && plan[2].Description.Contains("not on this computer"), "A schedule without its workflow was not skipped.");
             // Settings only, on a computer where the workflow has a different identity: matched by its name.

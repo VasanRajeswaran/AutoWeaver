@@ -6,7 +6,7 @@ namespace AutoWeaver.Services;
 
 /// <summary>
 /// When to run an engine update pass: every 24 hours (and at start-up when due), or sooner when an expedited check is
-/// requested (Settings › Browser & engine updates › Check now, which also forces a re-test). Never while another pass
+/// requested (Preferences › System › Browser & engine updates › Check now, which also forces a re-test). Never while another pass
 /// runs, and never when a scheduled run is due within 20 minutes, so testing never competes with a planned run.
 /// The pass is a separate process (AutoWeaver.exe --engine-update), so the worker keeps serving jobs meanwhile.
 /// </summary>

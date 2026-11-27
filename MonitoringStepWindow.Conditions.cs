@@ -270,7 +270,7 @@ public sealed partial class MonitoringStepWindow
         stack.Children.Add(SmallButton(group.Children.Count == 0 ? "＋ Add a check" : (group.Op == "or" ? "＋ Add another check (or…)" : "＋ Add another check (and…)"),
             () => { group.Children.Add(new() { Type = "rule", Operator = "equals" }); Build(); }, new Thickness(0, 4, 0, 0)));
         if (depth == 0) return stack;
-        var border = new Border { BorderBrush = new SolidColorBrush(UiTheme.C("Success")) { Opacity = 0.45 }, BorderThickness = new Thickness(2, 0, 0, 0), Padding = new Thickness(10, 2, 0, 4), Margin = new Thickness(4, 6, 0, 6), Child = stack };
+        var border = new Border { Background = UiTheme.Raised, BorderBrush = UiTheme.Line, BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(4), Padding = new Thickness(10, 4, 8, 6), Margin = new Thickness(4, 6, 0, 6), Child = stack };
         return border;
     }
 

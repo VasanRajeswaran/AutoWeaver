@@ -6,17 +6,6 @@ using AutoWeaver.Services;
 namespace AutoWeaver;
 public partial class MainWindow
 {
-    private void InstallDisplayDriver_Click(object sender, System.Windows.RoutedEventArgs e)
-    {
-        if (_running || _engine.IsRecording) { Log("Stop recording or replay before installing the display driver."); return; }
-        new DisplayDriverWindow { Owner = this }.ShowDialog();
-    }
-    private void InstallServerWorker_Click(object sender, System.Windows.RoutedEventArgs e)
-    {
-        if (_running || _engine.IsRecording) { Log("Stop recording or replay before installing the server worker."); return; }
-        new ServerWorkerWindow { Owner = this }.ShowDialog();
-    }
-    private void KillSwitch_Click(object sender, System.Windows.RoutedEventArgs e) => new KillSwitchWindow { Owner = this }.ShowDialog();
     private readonly BackgroundWorkerClient _unattendedWorker = new();
     private DateTimeOffset _lastWorkerRefresh;
     private void SaveUnattendedSchedule(WorkflowSchedule schedule)
@@ -38,7 +27,7 @@ public partial class MainWindow
         {
             try
             {
-                var saved = _unattendedWorker.GetSchedule(schedule.WorkflowId);
+                var saved = _unattendedWorker.GetScheduleById(schedule.Id);
                 if (saved == null) SaveUnattendedSchedule(schedule);
                 else if (saved.Enabled) _unattendedWorker.StartWorker();
             }
@@ -62,9 +51,9 @@ public partial class MainWindow
                 { _lastWorkerRefreshWarning = DateTimeOffset.UtcNow; Log("Could not read the server worker's schedules (" + ex.GetType().Name + "). Retrying."); }
                 return;
             }
-            var byWorkflow = saved.ToDictionary(s => s.WorkflowId, StringComparer.Ordinal);
+            var byId = saved.ToDictionary(s => s.Id, StringComparer.OrdinalIgnoreCase);
             for (var i = 0; i < _schedules.Count; i++)
-                if (_schedules[i].Unattended && byWorkflow.TryGetValue(_schedules[i].WorkflowId, out var current)) _schedules[i] = current;
+                if (_schedules[i].Unattended && byId.TryGetValue(_schedules[i].Id, out var current)) _schedules[i] = current;
         }
         CheckRepairNotices();
     }

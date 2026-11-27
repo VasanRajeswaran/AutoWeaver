@@ -10,7 +10,7 @@ namespace AutoWeaver;
 /// upcoming schedule is shared with the website, and the upload queue. Settings are saved for this Windows account
 /// (the key encrypted) and are read by the studio and the Server Worker alike.
 /// </summary>
-public sealed class JobsServerWindow : Window
+public sealed class JobsServerWindow : HostableWindow
 {
     private static readonly Brush MutedBrush = (Brush)Application.Current.Resources["Muted"];
 
@@ -25,7 +25,7 @@ public sealed class JobsServerWindow : Window
 
         var panel = new StackPanel { Margin = new Thickness(24, 20, 24, 20) };
         Content = new ScrollViewer { Content = panel, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
-        panel.Children.Add(new TextBlock { Text = "Jobs server", FontSize = 22, FontWeight = FontWeights.SemiBold });
+        panel.Children.Add(UiTheme.PageTitle("Jobs server"));
         panel.Children.Add(Hint("Reports each run (times, steps, run log and, if you choose, screenshots) to your AW Jobs website, and can show your upcoming scheduled runs there. Applies to studio runs and to the Server Worker."));
 
         // 1 · Connection
@@ -107,7 +107,7 @@ public sealed class JobsServerWindow : Window
                 var keyText = key.Password.Length > 0 ? key.Password : hasKey ? JobReporting.Key(settings) : "";
                 JobReporting.Save(enabled.IsChecked == true, endpoint.Text.Trim(), keyText, policy, share.IsChecked == true, viaVpn.IsChecked == true);
                 key.Clear();
-                DialogResult = true;
+                Accept("Jobs server settings saved. They apply from the next run."); if (IsHosted) status.Text = "Saved. These settings apply from the next run.";
             }
             catch (Exception ex) { status.Text = ex.Message; }
         };
@@ -118,7 +118,7 @@ public sealed class JobsServerWindow : Window
         var row = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 20, 0, 9) };
         row.Children.Add(new Border
         {
-            Width = 20, Height = 20, CornerRadius = new CornerRadius(10), Background = (Brush)Application.Current.Resources["Accent"], Margin = new Thickness(0, 0, 9, 0),
+            Width = 20, Height = 20, CornerRadius = new CornerRadius(4), Background = (Brush)Application.Current.Resources["Raised"], Margin = new Thickness(0, 0, 9, 0),
             Child = new TextBlock { Text = number, FontSize = 11, FontWeight = FontWeights.SemiBold, Foreground = Brushes.White, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center }
         });
         row.Children.Add(new TextBlock { Text = title, FontSize = 15, FontWeight = FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center });

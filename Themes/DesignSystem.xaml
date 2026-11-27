@@ -69,6 +69,12 @@
   <!-- Tactile control faces: a restrained vertical shading (never a colourful gradient). -->
   <LinearGradientBrush x:Key="Face.Secondary" StartPoint="0,0" EndPoint="0,1"><GradientStop Color="#2E313A" Offset="0"/><GradientStop Color="#24262E" Offset="1"/></LinearGradientBrush>
   <LinearGradientBrush x:Key="Face.Primary" StartPoint="0,0" EndPoint="0,1"><GradientStop Color="#2272D0" Offset="0"/><GradientStop Color="#1858A8" Offset="1"/></LinearGradientBrush>
+  <!-- A selected choice (segmented buttons, day toggles): neutral, lighter than a button, never a colour. -->
+  <LinearGradientBrush x:Key="Face.Selected" StartPoint="0,0" EndPoint="0,1"><GradientStop Color="#454A57" Offset="0"/><GradientStop Color="#383C47" Offset="1"/></LinearGradientBrush>
+  <SolidColorBrush x:Key="Border.Selected" Color="#7A8194"/>
+  <!-- Randomized nests: a quiet neutral face, told apart by the shuffle tile and indentation, not by colour. -->
+  <LinearGradientBrush x:Key="Face.Nest" StartPoint="0,0" EndPoint="0,1"><GradientStop Color="#2A2D36" Offset="0"/><GradientStop Color="#23262E" Offset="1"/></LinearGradientBrush>
+  <SolidColorBrush x:Key="Line.Nest" Color="#3A3E4A"/>
   <LinearGradientBrush x:Key="Face.Tool" StartPoint="0,0" EndPoint="0,1"><GradientStop Color="#272930" Offset="0"/><GradientStop Color="#1F2128" Offset="1"/></LinearGradientBrush>
   <SolidColorBrush x:Key="Face.Tertiary" Color="#1D1F26"/>
   <SolidColorBrush x:Key="Border.Control" Color="#3D414E"/>
@@ -94,8 +100,9 @@
   <Thickness x:Key="Space.XL">24</Thickness>
   <Thickness x:Key="Pad.Card">16,14</Thickness>
   <CornerRadius x:Key="ControlRadius">5</CornerRadius>
-  <CornerRadius x:Key="CardRadius">8</CornerRadius>
-  <CornerRadius x:Key="PopupRadius">8</CornerRadius>
+  <CornerRadius x:Key="CardRadius">6</CornerRadius>
+  <CornerRadius x:Key="PopupRadius">6</CornerRadius>
+  <CornerRadius x:Key="ChipRadius">3</CornerRadius>
   <sys:Double x:Key="Height.Control">30</sys:Double>
   <sys:Double x:Key="Height.Compact">26</sys:Double>
   <sys:Double x:Key="Opacity.Disabled">0.45</sys:Double>
@@ -136,15 +143,15 @@
       </ControlTemplate.Triggers>
     </ControlTemplate></Setter.Value></Setter>
   </Style>
+  <!-- Every button looks the same: one neutral face, one border, one text colour. The role keys below (Primary, Danger,
+       Subtle...) are kept so callers still compile, but they differ only in size (regular or compact), never in colour. -->
   <Style x:Key="Secondary" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}"/>
-  <Style x:Key="Primary" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}"><Setter Property="Background" Value="{StaticResource Face.Primary}"/><Setter Property="BorderBrush" Value="{StaticResource Border.Primary}"/><Setter Property="Foreground" Value="#FFFFFF"/><Setter Property="FontWeight" Value="SemiBold"/><Setter Property="ui:Tactile.Highlight" Value="{StaticResource Edge.HighlightPrimary}"/></Style>
+  <Style x:Key="Primary" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}"/>
   <Style x:Key="Small" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}"><Setter Property="Padding" Value="9,2"/><Setter Property="MinHeight" Value="{StaticResource Height.Compact}"/><Setter Property="FontSize" Value="{StaticResource Size.Small}"/></Style>
-  <Style x:Key="SmallPrimary" TargetType="Button" BasedOn="{StaticResource Primary}"><Setter Property="Padding" Value="9,2"/><Setter Property="MinHeight" Value="{StaticResource Height.Compact}"/><Setter Property="FontSize" Value="{StaticResource Size.Small}"/></Style>
-  <!-- Tertiary: low emphasis, but always visibly a button (a flat face and a fine border), never bare text. -->
-  <Style x:Key="Subtle" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}"><Setter Property="Background" Value="{StaticResource Face.Tertiary}"/><Setter Property="BorderBrush" Value="{StaticResource Line}"/><Setter Property="Foreground" Value="{StaticResource Text}"/><Setter Property="Padding" Value="9,2"/><Setter Property="MinHeight" Value="{StaticResource Height.Compact}"/><Setter Property="FontSize" Value="{StaticResource Size.Small}"/><Setter Property="ui:Tactile.Highlight" Value="Transparent"/></Style>
-  <Style x:Key="Tertiary" TargetType="Button" BasedOn="{StaticResource Subtle}"/>
-  <!-- Destructive: the same family, red text and a red-tinged border; placed apart from other actions. -->
-  <Style x:Key="Danger" TargetType="Button" BasedOn="{StaticResource Small}"><Setter Property="Foreground" Value="{StaticResource Error}"/><Setter Property="BorderBrush" Value="{StaticResource Border.Danger}"/></Style>
+  <Style x:Key="SmallPrimary" TargetType="Button" BasedOn="{StaticResource Small}"/>
+  <Style x:Key="Subtle" TargetType="Button" BasedOn="{StaticResource Small}"/>
+  <Style x:Key="Tertiary" TargetType="Button" BasedOn="{StaticResource Small}"/>
+  <Style x:Key="Danger" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}"/>
   <!-- A true hyperlink (opens a resource): underlined accent text, never used for app commands. -->
   <Style x:Key="Link" TargetType="Button">
     <Setter Property="Foreground" Value="{StaticResource AccentText}"/><Setter Property="Cursor" Value="Hand"/><Setter Property="FocusVisualStyle" Value="{x:Null}"/><Setter Property="FontSize" Value="{StaticResource Size.Small}"/>
@@ -160,11 +167,10 @@
 
   <!-- Toolbar commands: compact members of the same family (a visible face at rest, not text that appears on hover). -->
   <Style x:Key="Tool" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
-    <Setter Property="Background" Value="{StaticResource Face.Tool}"/><Setter Property="BorderBrush" Value="#30333D"/><Setter Property="Foreground" Value="#DCDFE7"/>
     <Setter Property="Padding" Value="8,0"/><Setter Property="Height" Value="28"/><Setter Property="MinHeight" Value="28"/><Setter Property="MinWidth" Value="28"/><Setter Property="FontSize" Value="{StaticResource Size.Small}"/>
     <Setter Property="Focusable" Value="False"/><Setter Property="Margin" Value="1,0"/>
   </Style>
-  <Style x:Key="ToolPrimary" TargetType="Button" BasedOn="{StaticResource Tool}"><Setter Property="Background" Value="{StaticResource Face.Primary}"/><Setter Property="BorderBrush" Value="{StaticResource Border.Primary}"/><Setter Property="Foreground" Value="#FFFFFF"/><Setter Property="FontWeight" Value="SemiBold"/><Setter Property="Padding" Value="10,0"/><Setter Property="ui:Tactile.Highlight" Value="{StaticResource Edge.HighlightPrimary}"/></Style>
+  <Style x:Key="ToolPrimary" TargetType="Button" BasedOn="{StaticResource Tool}"/>
   <!-- Status-bar commands (engine, IP, run connection, schedule): small chips that read as buttons at rest. -->
   <Style x:Key="StatusButton" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
     <Setter Property="Background" Value="#0CFFFFFF"/><Setter Property="BorderBrush" Value="#2E313B"/><Setter Property="Padding" Value="7,1"/><Setter Property="MinHeight" Value="20"/><Setter Property="Height" Value="22"/>
@@ -175,7 +181,7 @@
   <!-- Icon-only buttons (always with a tooltip and an accessible name). -->
   <Style x:Key="IconButton" TargetType="Button" BasedOn="{StaticResource Tool}"><Setter Property="Width" Value="28"/><Setter Property="Padding" Value="0"/><Setter Property="Focusable" Value="True"/></Style>
 
-  <!-- Segmented choices and toggles (Ask / Act, Every week / One date). Selected is a filled accent face; hover never looks selected. -->
+  <!-- Segmented choices and toggles (Ask / Act, Every week / One date). Selected is a lighter neutral face with a brighter edge and bold text; hover never looks selected. -->
   <Style x:Key="ChoiceButton" TargetType="ToggleButton">
     <Setter Property="Foreground" Value="{StaticResource Text}"/><Setter Property="Background" Value="{StaticResource Face.Secondary}"/><Setter Property="BorderBrush" Value="{StaticResource Border.Control}"/>
     <Setter Property="BorderThickness" Value="1"/><Setter Property="Padding" Value="12,5"/><Setter Property="MinHeight" Value="{StaticResource Height.Control}"/><Setter Property="Cursor" Value="Hand"/><Setter Property="FocusVisualStyle" Value="{x:Null}"/>
@@ -187,7 +193,7 @@
       </Grid>
       <ControlTemplate.Triggers>
         <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Light" Property="Opacity" Value="0.05"/></Trigger>
-        <Trigger Property="IsChecked" Value="True"><Setter TargetName="Shell" Property="Background" Value="{StaticResource Face.Primary}"/><Setter TargetName="Shell" Property="BorderBrush" Value="{StaticResource Border.Primary}"/><Setter Property="Foreground" Value="#FFFFFF"/><Setter Property="FontWeight" Value="SemiBold"/></Trigger>
+        <Trigger Property="IsChecked" Value="True"><Setter TargetName="Shell" Property="Background" Value="{StaticResource Face.Selected}"/><Setter TargetName="Shell" Property="BorderBrush" Value="{StaticResource Border.Selected}"/><Setter Property="Foreground" Value="#FFFFFF"/><Setter Property="FontWeight" Value="SemiBold"/></Trigger>
         <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Focus" Property="Opacity" Value="1"/></Trigger>
         <Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value="{StaticResource Opacity.Disabled}"/></Trigger>
       </ControlTemplate.Triggers>
@@ -213,11 +219,11 @@
     <Setter Property="Width" Value="34"/><Setter Property="Height" Value="20"/><Setter Property="Cursor" Value="Hand"/><Setter Property="FocusVisualStyle" Value="{x:Null}"/><Setter Property="VerticalAlignment" Value="Center"/>
     <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ToggleButton">
       <Grid SnapsToDevicePixels="True">
-        <Border x:Name="Track" CornerRadius="10" Background="#2F323C" BorderBrush="{StaticResource LineStrong}" BorderThickness="1"/>
-        <Ellipse x:Name="Knob" Width="14" Height="14" Fill="#C9CDD9" HorizontalAlignment="Left" Margin="3,0"/>
+        <Border x:Name="Track" CornerRadius="5" Background="#2F323C" BorderBrush="{StaticResource LineStrong}" BorderThickness="1"/>
+        <Border x:Name="Knob" Width="14" Height="14" CornerRadius="3" Background="#C9CDD9" HorizontalAlignment="Left" Margin="3,0"/>
       </Grid>
       <ControlTemplate.Triggers>
-        <Trigger Property="IsChecked" Value="True"><Setter TargetName="Track" Property="Background" Value="{StaticResource Accent}"/><Setter TargetName="Track" Property="BorderBrush" Value="{StaticResource Border.Primary}"/><Setter TargetName="Knob" Property="HorizontalAlignment" Value="Right"/><Setter TargetName="Knob" Property="Fill" Value="#FFFFFF"/></Trigger>
+        <Trigger Property="IsChecked" Value="True"><Setter TargetName="Track" Property="Background" Value="{StaticResource Accent}"/><Setter TargetName="Track" Property="BorderBrush" Value="{StaticResource Border.Primary}"/><Setter TargetName="Knob" Property="HorizontalAlignment" Value="Right"/><Setter TargetName="Knob" Property="Background" Value="#FFFFFF"/></Trigger>
         <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Track" Property="Opacity" Value="0.9"/></Trigger>
         <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Track" Property="BorderBrush" Value="{StaticResource AccentText}"/></Trigger>
         <Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value="{StaticResource Opacity.Disabled}"/></Trigger>
@@ -229,7 +235,7 @@
   <Style x:Key="Card" TargetType="Border"><Setter Property="Background" Value="{StaticResource Panel}"/><Setter Property="BorderBrush" Value="{StaticResource Line}"/><Setter Property="BorderThickness" Value="1"/><Setter Property="CornerRadius" Value="{StaticResource CardRadius}"/><Setter Property="Padding" Value="{StaticResource Pad.Card}"/><Setter Property="SnapsToDevicePixels" Value="True"/></Style>
   <Style x:Key="Inset" TargetType="Border"><Setter Property="Background" Value="{StaticResource Raised}"/><Setter Property="BorderBrush" Value="{StaticResource Divider}"/><Setter Property="BorderThickness" Value="1"/><Setter Property="CornerRadius" Value="6"/><Setter Property="Padding" Value="10,8"/></Style>
   <!-- Status badge (text always says the state; colour only supports it). -->
-  <Style x:Key="Badge" TargetType="Border"><Setter Property="CornerRadius" Value="10"/><Setter Property="Padding" Value="7,1"/><Setter Property="BorderThickness" Value="1"/><Setter Property="Margin" Value="0,0,6,4"/><Setter Property="HorizontalAlignment" Value="Left"/></Style>
+  <Style x:Key="Badge" TargetType="Border"><Setter Property="CornerRadius" Value="{StaticResource ChipRadius}"/><Setter Property="Padding" Value="6,1"/><Setter Property="BorderThickness" Value="1"/><Setter Property="Margin" Value="0,0,6,4"/><Setter Property="HorizontalAlignment" Value="Left"/></Style>
 
   <!-- ===== Inputs ===== -->
   <Style TargetType="TextBox"><Setter Property="Background" Value="{StaticResource Field}"/><Setter Property="Foreground" Value="{StaticResource Text}"/><Setter Property="CaretBrush" Value="White"/><Setter Property="BorderBrush" Value="{StaticResource Line}"/><Setter Property="BorderThickness" Value="1"/><Setter Property="Padding" Value="6,3"/><Setter Property="MinHeight" Value="{StaticResource Height.Control}"/><Setter Property="SelectionBrush" Value="#24589C"/><Setter Property="VerticalContentAlignment" Value="Center"/><Setter Property="FocusVisualStyle" Value="{x:Null}"/>
@@ -337,12 +343,17 @@
   <Style TargetType="ListBoxItem"><Setter Property="HorizontalContentAlignment" Value="Stretch"/><Setter Property="Padding" Value="0"/><Setter Property="Margin" Value="0,0,0,4"/><Setter Property="FocusVisualStyle" Value="{x:Null}"/><Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ListBoxItem"><Border x:Name="Item" Background="Transparent" BorderBrush="Transparent" BorderThickness="1" CornerRadius="6" Padding="10,8"><ContentPresenter/></Border><ControlTemplate.Triggers><Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Item" Property="Background" Value="#14FFFFFF"/></Trigger><Trigger Property="IsSelected" Value="True"><Setter TargetName="Item" Property="Background" Value="{StaticResource Selected}"/><Setter TargetName="Item" Property="BorderBrush" Value="{StaticResource Accent}"/></Trigger><Trigger Property="IsKeyboardFocusWithin" Value="True"><Setter TargetName="Item" Property="BorderBrush" Value="{StaticResource FieldFocus}"/></Trigger></ControlTemplate.Triggers></ControlTemplate></Setter.Value></Setter></Style>
   <!-- List rows (steps, catalog): hovered and selected rows get a tactile face, lighter at the top and darker at the bottom,
        with the same faint top edge as buttons. Selected has a mild dark border (#3A4D68), not the bright accent. -->
-  <LinearGradientBrush x:Key="Face.ItemHover" StartPoint="0,0" EndPoint="0,1"><GradientStop Color="#2E313A" Offset="0"/><GradientStop Color="#23252D" Offset="1"/></LinearGradientBrush>
+  <LinearGradientBrush x:Key="Face.ItemHover" StartPoint="0,0" EndPoint="0,1"><GradientStop Color="#2F333E" Offset="0"/><GradientStop Color="#22252D" Offset="1"/></LinearGradientBrush>
+  <!-- Step rows at rest: a barely-there face and hairline, so each step reads as its own row without adding height. -->
+  <LinearGradientBrush x:Key="Face.StepRest" StartPoint="0,0" EndPoint="0,1"><GradientStop Color="#0AFFFFFF" Offset="0"/><GradientStop Color="#04FFFFFF" Offset="1"/></LinearGradientBrush>
+  <SolidColorBrush x:Key="Line.StepRest" Color="#0DFFFFFF"/>
+  <!-- A soft light from the left edge, over hovered and selected step rows and group headers. -->
+  <LinearGradientBrush x:Key="Sheen.Step" StartPoint="0,0" EndPoint="1,0"><GradientStop Color="#14FFFFFF" Offset="0"/><GradientStop Color="#05FFFFFF" Offset="0.35"/><GradientStop Color="#00FFFFFF" Offset="0.7"/></LinearGradientBrush>
   <!-- The selected item's edge; a list can override both keys (the Studio's steps list turns green while a workflow runs). -->
-  <SolidColorBrush x:Key="Line.ItemSelected" Color="#3A4D68"/>
-  <LinearGradientBrush x:Key="Face.ItemRunning" StartPoint="0,0" EndPoint="0,1"><GradientStop Color="#1D4630" Offset="0"/><GradientStop Color="#143322" Offset="1"/></LinearGradientBrush>
-  <SolidColorBrush x:Key="Line.ItemRunning" Color="#2F7A4E"/>
-  <LinearGradientBrush x:Key="Face.ItemSelected" StartPoint="0,0" EndPoint="0,1"><GradientStop Color="#213B5E" Offset="0"/><GradientStop Color="#172A45" Offset="1"/></LinearGradientBrush>
+  <SolidColorBrush x:Key="Line.ItemSelected" Color="#4570A8"/>
+  <LinearGradientBrush x:Key="Face.ItemRunning" StartPoint="0,0" EndPoint="1,1"><GradientStop Color="#245A3C" Offset="0"/><GradientStop Color="#1A422C" Offset="0.55"/><GradientStop Color="#14351F" Offset="1"/></LinearGradientBrush>
+  <SolidColorBrush x:Key="Line.ItemRunning" Color="#3A9461"/>
+  <LinearGradientBrush x:Key="Face.ItemSelected" StartPoint="0,0" EndPoint="1,1"><GradientStop Color="#2A4C7E" Offset="0"/><GradientStop Color="#1F3A62" Offset="0.5"/><GradientStop Color="#182D4C" Offset="1"/></LinearGradientBrush>
   <Style x:Key="CompactItem" TargetType="ListBoxItem"><Setter Property="HorizontalContentAlignment" Value="Stretch"/><Setter Property="Margin" Value="0,0,0,1"/><Setter Property="FocusVisualStyle" Value="{x:Null}"/><Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ListBoxItem">
     <Grid>
       <Border x:Name="Item" Background="Transparent" BorderBrush="Transparent" BorderThickness="1" CornerRadius="{StaticResource ControlRadius}" Padding="6,3"><ContentPresenter/></Border>
@@ -355,8 +366,8 @@
   </ControlTemplate></Setter.Value></Setter></Style>
   <!-- Navigation rail (management windows): an accent bar marks the current section. -->
   <Style x:Key="NavItem" TargetType="ListBoxItem"><Setter Property="HorizontalContentAlignment" Value="Stretch"/><Setter Property="Margin" Value="0,0,0,2"/><Setter Property="Foreground" Value="{StaticResource Muted}"/><Setter Property="FontSize" Value="{StaticResource Size.Body}"/><Setter Property="Cursor" Value="Hand"/><Setter Property="FocusVisualStyle" Value="{x:Null}"/>
-    <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ListBoxItem"><Grid><Border x:Name="Item" Background="Transparent" CornerRadius="5" Padding="12,7"><ContentPresenter/></Border><Border x:Name="Bar" Width="3" HorizontalAlignment="Left" Margin="0,7" CornerRadius="2" Background="{StaticResource Accent}" Visibility="Hidden"/></Grid>
-      <ControlTemplate.Triggers><Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Item" Property="Background" Value="#12FFFFFF"/><Setter Property="Foreground" Value="{StaticResource Text}"/></Trigger><Trigger Property="IsSelected" Value="True"><Setter TargetName="Item" Property="Background" Value="{StaticResource Hover}"/><Setter Property="Foreground" Value="{StaticResource Text}"/><Setter Property="FontWeight" Value="SemiBold"/><Setter TargetName="Bar" Property="Visibility" Value="Visible"/></Trigger><Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Item" Property="Background" Value="{StaticResource Hover}"/></Trigger></ControlTemplate.Triggers></ControlTemplate></Setter.Value></Setter></Style>
+    <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ListBoxItem"><Grid><Border x:Name="Item" Background="Transparent" CornerRadius="5" Padding="12,7"><ContentPresenter/></Border></Grid>
+      <ControlTemplate.Triggers><Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Item" Property="Background" Value="#12FFFFFF"/><Setter Property="Foreground" Value="{StaticResource Text}"/></Trigger><Trigger Property="IsSelected" Value="True"><Setter TargetName="Item" Property="Background" Value="{StaticResource Hover}"/><Setter Property="Foreground" Value="{StaticResource Text}"/><Setter Property="FontWeight" Value="SemiBold"/></Trigger><Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Item" Property="Background" Value="{StaticResource Hover}"/></Trigger></ControlTemplate.Triggers></ControlTemplate></Setter.Value></Setter></Style>
 
   <!-- Studio toolbar row (Record, Run, …): the 0.13.0 flat design by request. Transparent at rest, a soft tint fades in
        on hover, the content shrinks slightly when pressed. Used only inside the toolbar row (MainWindow.xaml). -->

@@ -62,7 +62,7 @@ public static class AiLiveChecks
         var agent = (string.IsNullOrEmpty(wanted) ? real.Find("") : real.Agents.FirstOrDefault(a => a.Name.Equals(wanted, StringComparison.OrdinalIgnoreCase))) ?? real.Agents.FirstOrDefault(a => a.Enabled);
         if (agent == null)
         {
-            Line("NOT RUN · no AI Completion Agent is saved yet. Add one in AutoWeaver: Agents › Agents and connections (an OpenAI API key, Continue with ChatGPT, or another provider), then run this check again.");
+            Line("NOT RUN · no AI Completion Agent is saved yet. Add one in AutoWeaver: Preferences › AI › Agents & connections (an OpenAI API key, Continue with ChatGPT, or another provider), then run this check again.");
             return false;
         }
         var chatGptBefore = agent.ProtectedChatGpt.ToArray();

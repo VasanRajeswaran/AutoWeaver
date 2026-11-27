@@ -91,7 +91,7 @@ public partial class MainWindow
 
     internal static async Task CheckLiveStepEditsAsync(string file)
     {
-        var lines = new List<string> { "INFO · loopback page; the Studio's own Run button (a Direct connection from Settings › Network & Connections, isolated test data), its run copy and run loop; deletions through the Delete key, the toolbar, Step › Delete and the list's menu. Browser input only." };
+        var lines = new List<string> { "INFO · loopback page; the Studio's own Run button (a Direct connection from Preferences › Network › Connections, isolated test data), its run copy and run loop; deletions through the Delete key, the toolbar, Step › Delete and the list's menu. Browser input only." };
         var ok = true;
         var filter = Environment.GetEnvironmentVariable("AW_CHECK_FILTER") is { Length: > 0 } pattern ? new System.Text.RegularExpressions.Regex(pattern, System.Text.RegularExpressions.RegexOptions.IgnoreCase) : null;
         bool Scenario(string key) => filter == null || filter.IsMatch(key);
@@ -124,7 +124,7 @@ public partial class MainWindow
             void Choose(MenuItem item, MenuItem? parent = null) { if (!item.IsEnabled || parent is { IsEnabled: false }) unreachable.Add(item.Name); item.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent)); }
             var page = site.Url + "page";
             WorkflowStep Press(string id, string label, int delay = 0) => new() { Kind = "click", Label = label, Selector = "#" + id, Url = page, DelayMs = delay, TimeoutMs = 15000 };
-            // The run's connection: a Direct Internet connection chosen for these workflows in Settings › Network &
+            // The run's connection: a Direct Internet connection chosen for these workflows in Preferences › Network &
             // Connections (isolated test data), so the Run button's own path prepares the run without any VPN.
             var direct = new NetworkProfile { Name = "Loopback check (direct)", Type = "direct" };
             new NetworkProfileStore().Save(new NetworkSettings { Profiles = { direct }, DirectConsent = true });

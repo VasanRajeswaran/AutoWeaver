@@ -69,10 +69,9 @@ public partial class MainWindow
         };
     }
 
-    /// <summary>Called from UpdateControls: the setting's tick, and auto grouping when a recording has just finished.</summary>
+    /// <summary>Called from UpdateControls: auto grouping when a recording has just finished.</summary>
     private void SyncStudioTools(bool recording)
     {
-        AutoGroupMenuItem.IsChecked = _browserSettings?.AutoGroupStepsByPage == true;
         if (!ReferenceEquals(_autoGroupUndoWorkflow, _workflow)) ForgetAutoGroupUndo();
         if (!ReferenceEquals(_cleanupUndoWorkflow, _workflow)) ForgetCleanupUndo();
         WatchGrouping();
@@ -174,10 +173,11 @@ public partial class MainWindow
 
     // ---------------------------------------------------------------- the setting
 
-    private void AutoGroupSetting_Click(object sender, RoutedEventArgs e)
+    /// <summary>Preferences › General › Recording: turns auto grouping by page on or off and saves it.</summary>
+    private void SetAutoGroupSetting(bool on)
     {
-        if (_browserSettings == null) { AutoGroupMenuItem.IsChecked = false; return; }
-        _browserSettings.AutoGroupStepsByPage = AutoGroupMenuItem.IsChecked;
+        if (_browserSettings == null) return;
+        _browserSettings.AutoGroupStepsByPage = on;
         try { _browserSettingsStore.Save(_browserSettings); }
         catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException) { Log("The setting could not be saved: " + ex.Message); }
         Log(_browserSettings.AutoGroupStepsByPage
@@ -483,7 +483,7 @@ public sealed class CleanupWindow : Window
         WindowStartupLocation = WindowStartupLocation.CenterOwner; ShowInTaskbar = false;
         var root = new DockPanel { Margin = new Thickness(24, 20, 24, 20) };
         var top = new StackPanel();
-        top.Children.Add(new TextBlock { Text = "Clean up workflow", FontSize = 20, FontWeight = FontWeights.SemiBold });
+        top.Children.Add(UiTheme.PageTitle("Clean up workflow"));
         top.Children.Add(new TextBlock
         {
             Text = suggestions.Count == 0 ? "No unnecessary steps found." :

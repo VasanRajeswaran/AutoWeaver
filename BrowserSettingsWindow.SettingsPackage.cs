@@ -18,7 +18,7 @@ namespace AutoWeaver;
 /// </summary>
 public partial class BrowserSettingsWindow
 {
-    private SettingsTargets PackageTargets() => new(_settingsStore, CopySettings(_savedSettings), _vpnStore, new NetworkProfileStore());
+    private SettingsTargets PackageTargets() => new(_settingsStore, Base(), _vpnStore, new NetworkProfileStore());
 
     private static bool PackageError(Exception ex) => ex is SettingsPackageException or InvalidDataException or IOException or UnauthorizedAccessException or CryptographicException or InvalidOperationException or JsonException;
 
@@ -33,7 +33,7 @@ public partial class BrowserSettingsWindow
         if (choice == null) { SettingsStatus.Text = "Export cancelled. Nothing was written."; return; }
         var (contents, password) = choice.Value;
         var dialog = new SaveFileDialog { Filter = SettingsPackage.FileFilter, DefaultExt = SettingsPackage.Extension, AddExtension = true, OverwritePrompt = true, FileName = $"AutoWeaver settings {DateTime.Now:yyyy-MM-dd}{SettingsPackage.Extension}" };
-        if (dialog.ShowDialog(this) != true) { SettingsStatus.Text = "Export cancelled. Nothing was written."; return; }
+        if (dialog.ShowDialog(DialogOwner) != true) { SettingsStatus.Text = "Export cancelled. Nothing was written."; return; }
         SettingsStatus.Text = "Encrypting the settings package.";
         try
         {
@@ -96,7 +96,7 @@ public partial class BrowserSettingsWindow
     private async void ImportPackage_Click(object sender, RoutedEventArgs e) => await Busy(async () =>
     {
         var open = new OpenFileDialog { Filter = SettingsPackage.FileFilter, Multiselect = false };
-        if (open.ShowDialog(this) != true) return;
+        if (open.ShowDialog(DialogOwner) != true) return;
         byte[] file;
         try { file = SettingsPackage.ReadFile(open.FileName); }
         catch (Exception ex) when (PackageError(ex)) { SettingsStatus.Text = ex.Message; return; }
@@ -188,7 +188,7 @@ public partial class BrowserSettingsWindow
 
     private Window PackageDialog(string title)
     {
-        var dialog = new Window { Title = "AutoWeaver · " + title, Width = 540, SizeToContent = SizeToContent.Height, MaxHeight = 720, Owner = this, WindowStartupLocation = WindowStartupLocation.CenterOwner, ResizeMode = ResizeMode.NoResize, ShowInTaskbar = false };
+        var dialog = new Window { Title = "AutoWeaver · " + title, Width = 540, SizeToContent = SizeToContent.Height, MaxHeight = 720, Owner = DialogOwner, WindowStartupLocation = WindowStartupLocation.CenterOwner, ResizeMode = ResizeMode.NoResize, ShowInTaskbar = false };
         dialog.SetResourceReference(StyleProperty, typeof(Window));
         return dialog;
     }

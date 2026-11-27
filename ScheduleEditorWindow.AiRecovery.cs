@@ -60,7 +60,7 @@ public sealed partial class ScheduleEditorWindow
         _aiDetails.Children.Add(agent);
         var chosen = agents.Find(_ai.AgentId);
         if (chosen == null) _aiDetails.Children.Add(Note("No AI Completion Agent is set up yet. Add one in the Agents menu; until then scheduled runs of this workflow run without AI.", Warning));
-        else if (chosen.Capabilities.ActionPlanning != true) _aiDetails.Children.Add(Note($"'{chosen.Name}' has not passed the action-planning test. Test it in Agents › Agents and connections before relying on it.", Warning));
+        else if (chosen.Capabilities.ActionPlanning != true) _aiDetails.Children.Add(Note($"'{chosen.Name}' has not passed the action-planning test. Test it in Preferences › AI › Agents & connections before relying on it.", Warning));
         else if (chosen.Capabilities.Vision != true && _ai.SendScreenshots) _aiDetails.Children.Add(Note($"'{chosen.Name}' did not pass the vision test, so screenshots are not sent; it works from the element list and text only.", MutedBrush));
 
         Label("Additional instructions for AI Recovery (what the website and this workflow are about)");

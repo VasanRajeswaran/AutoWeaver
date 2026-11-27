@@ -64,7 +64,7 @@ public sealed class MappingWindow : Window
         Title = "AutoWeaver · Information Mapping"; Width = 1040; Height = 900; MinWidth = 760; MinHeight = 600;
         WindowStartupLocation = WindowStartupLocation.CenterOwner;
         var body = new StackPanel { Margin = new Thickness(24, 18, 24, 12) };
-        body.Children.Add(new TextBlock { Text = "Information Mapping", FontSize = 22, FontWeight = FontWeights.SemiBold });
+        body.Children.Add(UiTheme.PageTitle("Information Mapping"));
         body.Children.Add(Muted("Point at the information on the page open in the Studio. AutoWeaver works out the selectors; you name and check the fields. The preview shows exactly what the Data Fetch step will capture."));
 
         body.Children.Add(Section("1 · What to capture"));

@@ -8,7 +8,7 @@ using AutoWeaver.Services.Observation;
 namespace AutoWeaver;
 
 /// <summary>
-/// Run › Page errors during runs: what a workflow does when the page reports an error during a step (an uncaught script
+/// Run › Page Error Handling: what a workflow does when the page reports an error during a step (an uncaught script
 /// error, an unhandled rejection, an error message). Ignore (as before), warn in the run log, or fail the step, with
 /// optional rules for particular messages. Both engines apply it. No code or patterns are needed: plain text to look for.
 /// </summary>

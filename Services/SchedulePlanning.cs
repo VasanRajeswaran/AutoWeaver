@@ -52,7 +52,7 @@ public static class ScheduleConflicts
     {
         var messages = new List<string>();
         var mine = TimeSpan.FromMinutes(ReserveOf(schedule));
-        var list = others.Where(other => other.Enabled && other.WorkflowId != schedule.WorkflowId).ToArray();
+        var list = others.Where(other => other.Enabled && other.Id != schedule.Id).ToArray();
         for (var offset = 0; offset < 7 && messages.Count < 6; offset++)
         {
             var date = from.AddDays(offset);
@@ -198,6 +198,17 @@ public static class ScheduleText
         }
         var count = rule.RunsMin == rule.RunsMax ? rule.RunsMin.ToString(CultureInfo.InvariantCulture) : $"{rule.RunsMin}–{rule.RunsMax}";
         return $"{count} {(rule.RunsMax == 1 ? "run" : "runs")} at random times, {rule.StartTime}–{rule.EndTime}";
+    }
+
+    /// <summary>
+    /// The schedule's name in lists: its workflow's name, numbered when that workflow has several schedules
+    /// ("Orders · schedule 2"), in the order they appear in <paramref name="all"/>.
+    /// </summary>
+    public static string Name(WorkflowSchedule schedule, IEnumerable<WorkflowSchedule> all)
+    {
+        var same = all.Where(other => string.Equals(other.WorkflowId, schedule.WorkflowId, StringComparison.OrdinalIgnoreCase)).ToList();
+        var index = same.FindIndex(other => string.Equals(other.Id, schedule.Id, StringComparison.OrdinalIgnoreCase));
+        return same.Count > 1 && index >= 0 ? $"{schedule.WorkflowName} · schedule {index + 1}" : schedule.WorkflowName;
     }
 
     public static string Summary(WorkflowSchedule schedule)

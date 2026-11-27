@@ -6,7 +6,7 @@ using AutoWeaver.Services;
 
 namespace AutoWeaver;
 
-public sealed class DisplayDriverWindow : Window
+public sealed class DisplayDriverWindow : HostableWindow
 {
     private readonly TextBlock _status = new() { TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 12, 0, 12), Text = "Checking this computer" };
     private readonly TextBox _log = new() { IsReadOnly = true, TextWrapping = TextWrapping.Wrap, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, MinHeight = 115, MaxHeight = 190 };
@@ -19,11 +19,11 @@ public sealed class DisplayDriverWindow : Window
     public DisplayDriverWindow()
     {
         SetResourceReference(StyleProperty, typeof(Window));
-        Title = "AutoWeaver · Install Display Driver";
+        Title = "AutoWeaver · Display driver";
         Width = 680; Height = 680; MinWidth = 600; MinHeight = 560;
         WindowStartupLocation = WindowStartupLocation.CenterOwner;
         var panel = new StackPanel { Margin = new Thickness(24) };
-        panel.Children.Add(new TextBlock { Text = "Install Display Driver", FontSize = 24, FontWeight = FontWeights.SemiBold });
+        panel.Children.Add(UiTheme.PageTitle("Display driver"));
         AddText("Custom setup for a persistent Windows virtual display. Choose one monitor resolution; setup downloads and verifies the display driver, then asks Windows to install it.", 12);
         AddText($"Virtual Display Driver {DisplayDriverInstaller.Release} · SignPath Foundation\nOne monitor · 60 Hz · x64 Windows", 12);
         var links = new WrapPanel { Margin = new Thickness(0, 8, 0, 12) };
@@ -40,7 +40,7 @@ public sealed class DisplayDriverWindow : Window
         buttons.Children.Add(_refresh); buttons.Children.Add(_close); buttons.Children.Add(_install);
         _install.SetResourceReference(StyleProperty, "Primary"); panel.Children.Add(buttons);
         Content = new ScrollViewer { Content = panel, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
-        Loaded += async (_, _) => await RefreshAsync();
+        WhenShown(async (_, _) => await RefreshAsync());
         _refresh.Click += async (_, _) => await RefreshAsync();
         _close.Click += (_, _) => Close();
         _install.Click += async (_, _) => await InstallAsync();

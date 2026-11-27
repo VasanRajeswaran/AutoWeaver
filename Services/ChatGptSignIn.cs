@@ -89,7 +89,7 @@ public static class ChatGptSignIn
     public static void RequireAllowed(AiAgent agent, bool unattended)
     {
         if (agent.Provider != "chatgpt-account") return;
-        if (unattended && !agent.ChatGptScheduledUse) throw new AiProviderException(AiFailure.Access, $"'{agent.Name}' uses a ChatGPT plan and \"Use in scheduled runs\" is switched off for it (Agents › Agents and connections › Edit).");
+        if (unattended && !agent.ChatGptScheduledUse) throw new AiProviderException(AiFailure.Access, $"'{agent.Name}' uses a ChatGPT plan and \"Use in scheduled runs\" is switched off for it (Preferences › AI › Agents & connections › Edit).");
         if (!SignedIn(agent)) throw new AiProviderException(AiFailure.Authentication, $"'{agent.Name}' is not signed in to ChatGPT yet.");
     }
 

@@ -178,15 +178,19 @@ public partial class MainWindow
     {
         if (_repairsThisRun == 0 || _closing) return;
         _repairsThisRun = 0;
-        var schedule = _schedules.FirstOrDefault(s => s.WorkflowId == _workflow.Id);
-        if (schedule == null) { if (succeeded) Log("Workflow repaired and saved."); return; }
-        _repairNoticesHandled.Add(NoticeKey(schedule));
-        if (schedule.Unattended)
+        // Every schedule of this workflow (a workflow may have several, 0.21) gets the repaired steps.
+        var schedules = _schedules.Where(s => s.WorkflowId == _workflow.Id).ToList();
+        if (schedules.Count == 0) { if (succeeded) Log("Workflow repaired and saved."); return; }
+        foreach (var each in schedules)
         {
+            _repairNoticesHandled.Add(NoticeKey(each));
+            if (!each.Unattended) continue;
             // The worker runs its own saved copy of the workflow; without this it would keep the broken steps.
-            try { SaveUnattendedSchedule(schedule); Log("The scheduled copy of this workflow now uses the repaired steps."); }
+            try { SaveUnattendedSchedule(each); }
             catch (Exception ex) { Log("The schedule still holds the old steps (" + ex.Message + "). Open Schedule and save it again."); return; }
         }
+        if (schedules.Any(s => s.Unattended)) Log("The scheduled copy of this workflow now uses the repaired steps.");
+        var schedule = schedules.FirstOrDefault(s => !s.Enabled) ?? schedules[0];
         if (succeeded && !schedule.Enabled) OfferSchedule(schedule, "Workflow repaired and saved", $"'{_workflow.Name}' finished successfully with your fix. Its schedule is still paused.");
         else if (succeeded) Log("Workflow repaired and saved.");
     }

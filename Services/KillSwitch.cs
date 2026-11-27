@@ -19,7 +19,7 @@ public sealed record KillSwitchProfile(string Group, string SyncTask, bool Machi
 }
 
 /// <summary>
-/// The permanent firewall kill switch, built in (Tools › Network kill switch). See docs/NETWORK-ENFORCEMENT.md.
+/// The permanent firewall kill switch, built in (File › Preferences › Network › Kill switch). See docs/NETWORK-ENFORCEMENT.md.
 /// <list type="bullet">
 /// <item><b>Preview</b>: read-only, no administrator rights. Preconditions, the exact rules, the sync task and the
 /// policy that would be written; nothing on the computer changes.</item>
@@ -83,7 +83,7 @@ public static class KillSwitch
         text.AppendLine("   Not blocked: every program that isn't AutoWeaver's.");
         text.AppendLine("   Exact commands:");
         var exceptions = ProxyFirewallExceptions.Load(engines);
-        if (exceptions.Count > 0) text.AppendLine($"   Proxy exceptions (AutoWeaver.exe only, TCP to exactly these, chosen in Browser & VPN › Proxies): {string.Join(", ", exceptions.Select(e => e.Address + ":" + e.Port))}");
+        if (exceptions.Count > 0) text.AppendLine($"   Proxy exceptions (AutoWeaver.exe only, TCP to exactly these, chosen in Preferences › Network › Proxies): {string.Join(", ", exceptions.Select(e => e.Address + ":" + e.Port))}");
         foreach (var line in FirewallEnforcement.Plan(programs, profile.Group, FirewallEnforcement.InboundOnlyPrograms(app), app, exceptions).Split(Environment.NewLine, StringSplitOptions.RemoveEmptyEntries)) text.AppendLine("     " + line);
         text.AppendLine();
         text.AppendLine($"2. SYNC TASK \"{profile.SyncTask}\" · runs as SYSTEM at start-up and every minute (state and log: {FirewallEnforcement.ProtectedStateFolder(profile.Group)}, administrators only):");
@@ -98,7 +98,7 @@ public static class KillSwitch
         text.AppendLine("4. VERIFICATION (after the changes): Background and Studio real-VPN leak checks against the installed engines, the");
         text.AppendLine("   Remote Desktop rules and listener, and every non-AutoWeaver firewall rule unchanged. Any failure reverts everything.");
         text.AppendLine();
-        text.AppendLine("ROLLBACK: Tools › Network kill switch › Emergency disable, or scripts\\Emergency-Disable-AutoWeaverKillSwitch.ps1 (needs only Windows).");
+        text.AppendLine("ROLLBACK: File › Preferences › Network › Kill switch › Emergency disable, or scripts\\Emergency-Disable-AutoWeaverKillSwitch.ps1 (needs only Windows).");
         text.AppendLine($"Current state: {GetState(engines, app, profile).Describe()}");
         return text.ToString();
     }

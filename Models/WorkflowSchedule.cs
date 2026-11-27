@@ -172,6 +172,12 @@ public sealed class ScheduledRun
     /// that succeeded, or is running now, counts; failed, cancelled, interrupted, missed and never-started runs do not.
     /// </summary>
     [System.Text.Json.Serialization.JsonIgnore] public bool CountsTowardDay => Status is ScheduledRunStatus.Succeeded or ScheduledRunStatus.Running;
+    /// <summary>
+    /// 0.21: this run came due while another scheduled run was still going. It is not missed for being late (past its
+    /// fixed-time grace or its window): it starts as soon as the run ahead of it finishes (RandomDailyScheduler.HoldBehindRun).
+    /// False in files from before 0.21.
+    /// </summary>
+    public bool HeldBehindRun { get; set; }
 }
 
 /// <summary>The seven most recent completed plans are kept for local history.</summary>

@@ -41,7 +41,7 @@ public sealed class Workflow : ObservableModel
     /// <summary>What a page error during a step does: ignore (the default), warn in the log, or fail the step. Null = ignore.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public Services.Observation.ConsolePolicy? ConsolePolicy { get; set; }
-    /// <summary>Settings › Network &amp; Connections: the connection this workflow uses. Null: the default connection, or
+    /// <summary>Preferences › Network &amp; Connections: the connection this workflow uses. Null: the default connection, or
     /// (when none is set) the existing automatic NordVPN rotation. Omitted from the file when unused.</summary>
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public string? NetworkProfileId { get; set; }

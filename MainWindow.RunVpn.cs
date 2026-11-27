@@ -18,7 +18,7 @@ public partial class MainWindow
     private string? _failedVpnProfileId;
     private readonly RunIdentityRotationStore _runIdentityRotation = new();
     private bool _automaticIdentityVerified, _runConnectionLost;
-    /// <summary>The connection from Settings › Network &amp; Connections used by the current run (null: the VPN choice as before).</summary>
+    /// <summary>The connection from Preferences › Network &amp; Connections used by the current run (null: the VPN choice as before).</summary>
     private NetworkRoute? _runNetworkRoute;
     private TunnelRunGuard? _runTunnelGuard;
 
@@ -174,7 +174,7 @@ public partial class MainWindow
                 item.Click += (_, _) => { ChooseRunProxy(null); SelectRunVpn(choice); };
                 items.Add(item);
             }
-            // Proxies (Browser & VPN › Proxies) can carry workflow runs instead of the VPN.
+            // Proxies (Preferences › Network › Proxies) can carry workflow runs instead of the VPN.
             if (proxies.Count > 0) items.Add(new Separator());
             foreach (var proxy in proxies)
             {
@@ -257,7 +257,7 @@ public partial class MainWindow
             ShowState("◌  Clearing browser data");
             Log($"Run {iteration} · clearing cookies, site storage, cache and browser history before execution.");
             await _engine.ClearBrowserDataForRunAsync(token);
-            // A connection chosen for this workflow (or the default) in Settings › Network & Connections replaces the VPN choice.
+            // A connection chosen for this workflow (or the default) in Preferences › Network › Connections replaces the VPN choice.
             var networkSettings = new NetworkProfileStore().Load();
             var networkProfile = NetworkRoutes.Resolve(_workflow, networkSettings);
             _runNetworkRoute = null;
@@ -278,7 +278,7 @@ public partial class MainWindow
             _engine.Vpn.Disconnect(blockTraffic: true);
             token.ThrowIfCancellationRequested();
             if (_browserSettingsStore.LastLoadWarning != null)
-                throw new InvalidOperationException("Review and save Browser & VPN settings before using automatic rotation; the saved settings could not be loaded.");
+                throw new InvalidOperationException("Review and save Preferences › Browser before using automatic rotation; the saved settings could not be loaded.");
             var identity = _runIdentityRotation.Reserve(_vpnProfiles.LoadAll().Where(VpnConnectionRetry.IsUkProfile).ToArray(), _browserSettings, _engine.DefaultUserAgent, token, randomize: true, nativeIdentity: _browserSettings.UseNativeBrowserIdentity);
             ShowState("◌  Preparing run connection");
             Log($"Run {iteration} · VPN: {identity.Vpn.Name} · user agent: {identity.UserAgent.Name}.");
@@ -327,7 +327,7 @@ public partial class MainWindow
                 _ipCheckedState = null;
                 Log("Run ended. VPN disconnected; normal browsing restored.");
                 try { await _engine.ApplyUserAgentAsync(_runOriginalUserAgent); }
-                catch (Exception) { Log("The preferred user agent could not be restored. Select it in Browser & VPN before normal browsing."); }
+                catch (Exception) { Log("The preferred user agent could not be restored. Select it in Preferences › Browser › User agents before normal browsing."); }
             }
             else if (_ownsRunVpn) DisconnectRunVpn();
             _runTunnelGuard?.Dispose(); _runTunnelGuard = null;
@@ -340,7 +340,8 @@ public partial class MainWindow
             // The run emptied the Studio. Its lease may already have ended (a scheduled run releases it before this cleanup),
             // so the lifecycle re-checks after its grace period, when the run has fully ended.
             if (_studioLifecycle != null) _ = _studioLifecycle.ReleaseIfUnusedAsync("the run ended");
-            _runAutoIdentity = _ownsRunVpn = _automaticConnectionTouched = _runConnectionPreparing = false; _ = RefreshPublicIpAsync(); RestoreBrowsingVpnAfterRun();
+            ReturnToLogoAfterRun();
+            _runAutoIdentity = _ownsRunVpn = _automaticConnectionTouched = _runConnectionPreparing = false; _ = RefreshPublicIpAsync(); EndBrowsingVpnAfterRun();
         }
     }
 

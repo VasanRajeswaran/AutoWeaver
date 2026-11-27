@@ -77,7 +77,7 @@ public partial class MainWindow : Window
         ("download", "Expect download", "Background: arm BEFORE clicking the download. Value is an absolute output path."),
         ("waitDownload", "Save download", "Background: wait AFTER clicking the download; use the same output path. Existing files are not overwritten."),
         ("dialog", "Handle dialog", "Background: arm before a JavaScript alert/confirm/prompt. Value: accept or dismiss. Selector optionally supplies prompt text."),
-        ("agent", "Autonomous task", "Background + hosted AI (set it up in Settings → AI connection): describe the goal in Value and set a required outcome. Actions stay on this origin and stop at the action/time/call limits. Put secrets in separate input steps.")
+        ("agent", "Autonomous task", "Background + hosted AI (set it up in Preferences › AI › Autonomous task AI): describe the goal in Value and set a required outcome. Actions stay on this origin and stop at the action/time/call limits. Put secrets in separate input steps.")
     ];
 
     public MainWindow()
@@ -120,7 +120,7 @@ public partial class MainWindow : Window
             {
                 // Say what is happening (0.20.1): a found update is tested out of sight before it is used.
                 if (EngineMaintenance.StartUpdateIfDue(_schedules.ToList()))
-                    Dispatcher.BeginInvoke(() => Log("Browser engines: checking for updates in the background. A new engine is tested out of sight before AutoWeaver uses it (up to about 30 minutes); you can keep working. Details: Settings › Browser & engine updates."));
+                    Dispatcher.BeginInvoke(() => Log("Browser engines: checking for updates in the background. A new engine is tested out of sight before AutoWeaver uses it (up to about 30 minutes); you can keep working. Details: Preferences › System › Browser & engine updates."));
             }, TaskScheduler.Default);
         var networkTimer = new System.Windows.Threading.DispatcherTimer { Interval = NetworkPollingPolicy.StatusRefreshInterval };   // 0.20.4: was 3 s; it only ages the "verified" label
         networkTimer.Tick += (_, _) => UpdateNetworkStatus();
@@ -210,7 +210,6 @@ public partial class MainWindow : Window
             _engine.ApplyTrackingProtection(_browserSettings.TrackingProtectionLevel);
             await _engine.ApplyUserAgentAsync(UserAgentVersions.Resolve(_browserSettings.SelectedProfile!, _engine.DefaultUserAgent));
             PopulateRunVpn();
-            SyncMouseModeMenu(); ReleaseBrowserMenuItem.IsChecked = _browserSettings.ReleaseUnusedBrowser;
             if (RunSelfTestOnLoad) _workflow.StartUrl = "https://practice.autoweaver.local/index.html"; // Offline fixture site.
             if (eager)
             {
@@ -325,7 +324,7 @@ public partial class MainWindow : Window
         }
         InspectButton.IsEnabled = InspectMenuItem.IsEnabled = Editable;
         InspectMenuItem.IsChecked = _inspecting;
-        BrowserSettingsMenuItem.IsEnabled = ScheduleMenuItem.IsEnabled = RunConnectionMenu.IsEnabled = settingsOpen;
+        ScheduleMenuItem.IsEnabled = RunConnectionMenu.IsEnabled = settingsOpen;
         RunButton.IsEnabled = RunMenuItem.IsEnabled = Editable;
         RunDebugButton.IsEnabled = Editable;
         ReviewDebugButton.IsEnabled = _debugTrace?.Frames.Count > 0 && _debugWorkflowId == _workflow.Id && (!_running || PausedEditing) && !recording;
@@ -1047,12 +1046,6 @@ public partial class MainWindow : Window
         }
     }
     /// <summary>Settings → AI connection: the hosted model (endpoint, model, API key) that Autonomous task steps use.</summary>
-    private void AiConnection_Click(object sender, RoutedEventArgs e)
-    {
-        if (!Editable) return;
-        Keyboard.ClearFocus();
-        new HostedModelWindow { Owner = this }.ShowDialog();
-    }
     /// <summary>Run → Natural mouse-wheel scrolling, for the open workflow (saved with it, used by scheduled runs too).</summary>
     private void NaturalScroll_Click(object sender, RoutedEventArgs e)
     {
@@ -1073,7 +1066,6 @@ public partial class MainWindow : Window
             : $"Page errors during runs: {window.Result.Default switch { "fail" => "fail the step", "warn" => "warn in the run log", _ => "ignored" }}{(window.Result.Rules.Count > 0 ? $", with {window.Result.Rules.Count} exception(s)" : "")}.");
     }
     /// <summary>Agents menu: one window, opened at the chosen section.</summary>
-    private void LocalAi_Click(object sender, RoutedEventArgs e) { Keyboard.ClearFocus(); new LocalAiWindow { Owner = this }.ShowDialog(); }
     private void AiAgents_Click(object sender, RoutedEventArgs e)
     {
         Keyboard.ClearFocus();
@@ -1093,29 +1085,16 @@ public partial class MainWindow : Window
         return (mode == BrowserProxyMode.Blocked || !Uri.TryCreate(_engine.Proxy.ProxyUri, UriKind.Absolute, out var uri) ? null : uri, description);
     }
     /// <summary>Settings → Browser & engine updates.</summary>
-    private void EngineUpdates_Click(object sender, RoutedEventArgs e) => new EngineUpdatesWindow { Owner = this }.ShowDialog();
-    /// <summary>Settings → Jobs server: run reports, which runs send screenshots, and schedule sharing with the website.</summary>
-    private void JobsServer_Click(object sender, RoutedEventArgs e)
-    {
-        Keyboard.ClearFocus();
-        if (new JobsServerWindow { Owner = this }.ShowDialog() != true) return;
-        Log("Jobs server settings saved. They apply from the next run.");
-        // Show (or clear) the schedule on the website straight away.
-        SchedulePublisher.Publish(_schedules, "studio", force: true);
-    }
     private void Folder_Click(object sender, RoutedEventArgs e) { Directory.CreateDirectory(_store.DirectoryPath); Process.Start(new ProcessStartInfo("explorer.exe", _store.DirectoryPath) { UseShellExecute = true }); }
-    private void BrowserSettings_Click(object sender, RoutedEventArgs e)
-    {
-        if (!Editable || _inspecting) return;
-        new BrowserSettingsWindow(_engine, _browserSettingsStore, _browserSettings, settings =>
-        {
-            _browserSettings = settings;
-            Log("Browser settings saved. User agent: " + settings.SelectedProfile!.Name + "; tracking protection: " + settings.TrackingProtectionLevel + ".");
-        }) { Owner = this, ProxyBrowse = UseBrowsingProxyAsync, AcquireBrowser = purpose => StudioLeaseAsync(purpose) }.ShowDialog();
-        _ = _studioLifecycle.ReleaseIfUnusedAsync("browser settings closed");
-        PopulateRunVpn(); // Servers may have been imported, renamed or removed.
-        SyncMouseModeMenu();
-    }
+    /// <summary>Help › Keyboard Shortcuts: every shortcut of the Studio in one list.</summary>
+    private void KeyboardShortcuts_Click(object sender, RoutedEventArgs e) => UiDialog.Show(this,
+        "Workflows\n  Ctrl+N\tNew workflow\n  Ctrl+O\tOpen workflow\n  Ctrl+S\tSave workflow\n  Ctrl+,\tPreferences\n\n" +
+        "Runs\n  F5\tRun workflow\n  Ctrl\tPause or continue a run\n  Alt\tRecord a step here (while paused)\n  F8\tStop\n\n" +
+        "Steps\n  Ctrl+D\tDuplicate\n  Del\tDelete\n  Alt+Up / Alt+Down\tMove up or down\n  F2\tRename a group\n\n" +
+        "Browser and view\n  Ctrl+L\tAddress bar\n  Alt+Left\tBack\n  Ctrl+B\tSide panel\n  Ctrl+1 / 2 / 3\tSteps, Variables, Run log\n  Ctrl+F\tSearch (in Preferences)",
+        "Keyboard shortcuts");
+    /// <summary>File › Preferences (and other entry points): opens the Preferences window, at the page named by the Tag if any.</summary>
+    private void OpenSettings_Click(object sender, RoutedEventArgs e) => OpenSettings((sender as FrameworkElement)?.Tag as string);
     private async void Screenshot_Click(object sender, RoutedEventArgs e) => await Guard(async () =>
     {
         if (!_ready) return;
@@ -1151,21 +1130,14 @@ public partial class MainWindow : Window
         _ => "Automatic input · real mouse while AutoWeaver is in front, browser input otherwise · Control plays or pauses · Alt records a step here · F8 stops.",
     };
 
-    private void SyncMouseModeMenu()
+    /// <summary>Preferences › General › Replay input: how runs move the mouse (not while a run is going).</summary>
+    private void SetMouseMode(string mode)
     {
-        MouseAutoMenuItem.IsChecked = MouseMode == MouseModes.Automatic;
-        MouseRealMenuItem.IsChecked = MouseMode == MouseModes.RealOnly;
-        MouseBrowserMenuItem.IsChecked = MouseMode == MouseModes.BrowserOnly;
-    }
-
-    private void MouseMode_Click(object sender, RoutedEventArgs e)
-    {
-        if (_running) { Log("Change the mouse input after this run finishes."); SyncMouseModeMenu(); return; }
+        if (_running) { Log("Change the mouse input after this run finishes."); return; }
         var previous = _browserSettings.MouseMode;
-        _browserSettings.MouseMode = MouseModes.Normalize(((MenuItem)sender).Tag?.ToString());
+        _browserSettings.MouseMode = MouseModes.Normalize(mode);
         try { if (!RunSelfTestOnLoad) _browserSettingsStore.Save(_browserSettings); }
         catch (Exception ex) { _browserSettings.MouseMode = previous; Log("Could not save the mouse input: " + ex.Message); }
-        SyncMouseModeMenu();
         Log("Mouse input: " + MouseModeHint);
     }
 
@@ -1258,6 +1230,7 @@ public partial class MainWindow : Window
             (ModifierKeys.Control, Key.S) => () => Save_Click(this, args),
             (ModifierKeys.Control, Key.B) => () => ToggleSidePanel_Click(this, args),
             (ModifierKeys.Control, Key.L) => () => FocusAddress_Click(this, args),
+            (ModifierKeys.Control, Key.OemComma) => () => OpenSettings(),
             (ModifierKeys.Control, Key.D1) => () => ShowTab(0),
             (ModifierKeys.Control, Key.D2) => () => ShowTab(1),
             (ModifierKeys.Control, Key.D3) => () => ShowTab(2),

@@ -63,7 +63,7 @@ public partial class MainWindow
             Item("Try Another Server", "arrow_shuffle_20_regular", () => _ = TurnOnBrowsingVpnAsync(rotate: true));
         }
         else Item("Turn On VPN", "shield_lock_20_regular", () => _ = TurnOnBrowsingVpnAsync(rotate: false));
-        // Proxies (Browser & VPN › Proxies) are offered like VPN servers.
+        // Proxies (Preferences › Network › Proxies) are offered like VPN servers.
         try
         {
             var proxies = new NetworkProfileStore().Load().Profiles.Where(p => p.IsProxy).ToList();
@@ -75,9 +75,9 @@ public partial class MainWindow
         if (locked) menu.Items.Add(new MenuItem { Header = _ready ? "Not available while a workflow runs" : "Available when the browser is ready", IsEnabled = false });
         menu.Items.Add(new Separator());
         Item("Check IP Again", "arrow_clockwise_20_regular", () => _ = RefreshPublicIpAsync());
-        var settings = new MenuItem { Header = "Browser & VPN Settings" };
+        var settings = new MenuItem { Header = "VPN Preferences…" };
         MenuIcon.SetName(settings, "settings_20_regular");
-        settings.Click += (_, _) => BrowserSettings_Click(this, new RoutedEventArgs());
+        settings.Click += (_, _) => OpenSettings("vpn");
         menu.Items.Add(settings);
     }
 
@@ -104,7 +104,7 @@ public partial class MainWindow
         try
         {
             if (_browserSettingsStore.LastLoadWarning != null)
-                throw new InvalidOperationException("Review and save Browser & VPN settings first; the saved settings could not be loaded.");
+                throw new InvalidOperationException("Review and save Preferences › Browser first; the saved settings could not be loaded.");
             ShowIpBusy(rotate ? "Rotating VPN" : "Connecting VPN", "Preparing a fresh identity: the browser's data is cleared and the next server is chosen.");
             // The kill switch: traffic is blocked from here until a server verifies (or the person turns the VPN off).
             _engine.Vpn.Disconnect(blockTraffic: true);
@@ -199,7 +199,7 @@ public partial class MainWindow
         {
             _browsingOriginalUserAgent = null;
             try { await _engine.ApplyUserAgentAsync(original); }
-            catch (Exception) { Log("The preferred user agent could not be restored. Select it in Browser & VPN before browsing."); }
+            catch (Exception) { Log("The preferred user agent could not be restored. Select it in Preferences › Browser › User agents before browsing."); }
         }
         UpdateNetworkStatus();
         _ = RefreshPublicIpAsync();
@@ -236,9 +236,9 @@ public partial class MainWindow
         }
         if (locked) menu.Items.Add(new MenuItem { Header = _ready ? "Not available while a workflow runs or the VPN connects" : "Available when the browser is ready", IsEnabled = false });
         menu.Items.Add(new Separator());
-        var edit = new MenuItem { Header = "Edit User Agents" };
+        var edit = new MenuItem { Header = "User Agent Preferences…" };
         MenuIcon.SetName(edit, "settings_20_regular");
-        edit.Click += (_, _) => BrowserSettings_Click(this, new RoutedEventArgs());
+        edit.Click += (_, _) => OpenSettings("user-agents");
         menu.Items.Add(edit);
     }
 
@@ -266,15 +266,29 @@ public partial class MainWindow
         }
     }
 
-    /// <summary>After a run (which manages its own VPN), the browsing VPN comes back if it was on.</summary>
-    private void RestoreBrowsingVpnAfterRun()
+    /// <summary>
+    /// After a run (which disconnects its own VPN), the VPN stays off: a finished or stopped run leaves no connection
+    /// behind. The browsing VPN, if it was on before the run, is not reconnected; turn it on again from the IP address in
+    /// the status bar. The user agent browsing used before that VPN is restored.
+    /// </summary>
+    private void EndBrowsingVpnAfterRun()
     {
         if (!_browsingVpnWanted || _closing) return;
+        _browsingVpnWanted = false;
+        _browsingVpnStop?.Cancel();
         _ = Dispatcher.BeginInvoke(async () =>
         {
             // The run finishes tidying up (and clears its running flag) just after this; wait for it.
             for (var i = 0; i < 100 && (_running || _runConnectionPreparing) && !_closing; i++) await Task.Delay(100);
-            if (_browsingVpnWanted && !_closing && _engine.Vpn.State != BrowserVpnState.Running) await TurnOnBrowsingVpnAsync(rotate: true);
+            if (_closing || _browsingVpnWanted) return;
+            if (_browsingOriginalUserAgent is { } original)
+            {
+                _browsingOriginalUserAgent = null;
+                try { await _engine.ApplyUserAgentAsync(original); }
+                catch (Exception) { Log("The preferred user agent could not be restored. Select it in Preferences › Browser › User agents before browsing."); }
+            }
+            Log("The browser VPN stays off after the run. Right-click the IP address in the status bar to turn it on again.");
+            UpdateNetworkStatus();
         }, System.Windows.Threading.DispatcherPriority.ApplicationIdle);
     }
 }

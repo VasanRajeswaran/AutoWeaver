@@ -7,7 +7,7 @@ using Microsoft.Win32;
 namespace AutoWeaver;
 
 /// <summary>
-/// File › Export For Earlier Version (0.20.4): a copy of the open workflow that AutoWeaver 0.20.1 and earlier can open
+/// File › Export for Earlier Version (0.20.4): a copy of the open workflow that AutoWeaver 0.20.1 and earlier can open
 /// (format 2, or 3 with logic features), after a confirmation that says what is left out. The library file itself is not
 /// changed. See <see cref="WorkflowStore.ForEarlierVersion"/>.
 /// </summary>

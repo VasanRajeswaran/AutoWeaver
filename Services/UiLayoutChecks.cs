@@ -50,6 +50,19 @@ public static class UiLayoutChecks
         await Capture(new HostedModelWindow(Path.Combine(queue, "unused-ai-settings.json")), "hosted-ai.png");
         await Capture(new ServerWorkerWindow(), "server-worker.png");
         await Capture(new KillSwitchWindow(), "kill-switch.png", 600);
+        // The Studio logo drawing itself on (start-up, and when a run ends): frames part-way through and once settled.
+        foreach (var at in new[] { 350, 750, 1150, 2600 })
+        {
+            var logo = new System.Windows.Controls.Image { Width = 128, Height = 128, Source = new System.Windows.Media.Imaging.BitmapImage(new Uri(Path.Combine(AppContext.BaseDirectory, "Assets", "AutoWeaver.png"))) };
+            var logoWindow = new Window { Width = 220, Height = 220, Content = new System.Windows.Controls.Border { Padding = new Thickness(30), Child = logo } };
+            logoWindow.SetResourceReference(FrameworkElement.StyleProperty, typeof(Window));
+            logoWindow.Loaded += (_, _) => LogoAnimation.Play(logo);
+            await Capture(logoWindow, $"logo-draw-{at}.png", at);
+        }
+        // The unified Settings window: navigation, hosted pages, the agents' sections and the footer.
+        SettingsCommand[] packageCommands = [new("Export settings package", "", _ => { }), new("Import settings package", "", _ => { })];
+        foreach (var page in new[] { "connections", "ai-agents", "jobs", "kill-switch", "updates" })
+            await Capture(new SettingsWindow(MainWindow.SettingsCatalog(null), packageCommands, page), $"settings-{page}.png", 400);
         // Browser & engine updates with a rejected browser release (sample manifest in the TEST engines folder only).
         if (TestIsolation.Active && !string.Equals(Path.GetFullPath(EngineStore.Root), Path.GetFullPath(EngineStore.RealRoot), StringComparison.OrdinalIgnoreCase))
         {
@@ -126,7 +139,7 @@ public static class UiLayoutChecks
         var groupsWindow = new MainWindow { RunSelfTestOnLoad = true, UiPreviewMode = true };
         groupsWindow.Loaded += async (_, _) => { await Task.Delay(1000); groupsWindow.PreviewGroups(); };
         await Capture(groupsWindow, "step-groups.png", 2200);
-        // Agents › Local AI with nothing installed (opening it downloads and loads nothing).
+        // Preferences › AI › Local AI with nothing installed (opening it downloads and loads nothing).
         await Capture(new LocalAiWindow { Height = 1150 }, "local-ai.png", 300);
         // Network & Console Intelligence: the Studio's Network tab (sample observations, no browser).
         foreach (var console in new[] { false, true })

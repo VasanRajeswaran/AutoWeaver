@@ -53,6 +53,8 @@ public static class BackgroundWorkerHost
                 // Planning goes on while it waits, so the Schedules window shows the worker's real next run times.
                 if (notReady != null) store.PlanOnly(DateTimeOffset.UtcNow);
                 using var runLease = notReady != null ? null : store.TryAcquireRunLease();
+                // 0.21: while the Studio runs one of its schedules, runs due here wait for it rather than being missed.
+                if (notReady == null && runLease == null) store.HoldBehindStudioRun(DateTimeOffset.UtcNow);
                 var job = runLease == null ? null : store.ClaimNext(DateTimeOffset.UtcNow);
                 if (job == null)
                 {
@@ -216,7 +218,7 @@ public static class BackgroundWorkerHost
                 TunnelRunGuard? tunnelGuard = null;
                 try
                 {
-                    // A connection chosen in Settings › Network & Connections (for this workflow, or as the default)
+                    // A connection chosen in Preferences › Network › Connections (for this workflow, or as the default)
                     // replaces the automatic VPN choice. Verified before any browser traffic; never falls back to Direct.
                     NetworkProfile? networkProfile = null;
                     NetworkSettings? networkSettings = null;
@@ -254,7 +256,7 @@ public static class BackgroundWorkerHost
                         profile = selected.Vpn; userAgent = selected.UserAgent.UserAgent;
                         Log($"Run {repetition}/{repetitions} · VPN: {profile.Name} · user agent: {selected.UserAgent.Name}.");
                         if (selected.VpnCount == 1) Log("Only one distinct VPN endpoint is available; this run reconnects that server.");
-                        Log(settings.UseNativeBrowserIdentity ? "Using native browser identity and client hints." : "Rotating saved user-agent profiles; the browser engine remains Edge through Patchright.");
+                        Log(settings.UseNativeBrowserIdentity ? "Using the installed browser version with a standard browser user-agent." : "Rotating saved user-agent profiles with standard browser identifiers; the browser engine is unchanged.");
                     }
                     else if (request.VpnProfileId != null)
                     {
@@ -299,7 +301,7 @@ public static class BackgroundWorkerHost
                         VpnCheckedAt = vpn.Verification?.CheckedAt, Country = vpn.Verification?.Country, City = vpn.Verification?.City };
                     // AI Recovery Mode: only scheduled runs, only when that schedule switched it on, with the agent it names.
                     AiRecoverySettings? aiRecovery = null; AiAgent? aiAgent = null;
-                    if (job.ScheduleId != null && store.GetSchedule(request.Workflow.Id)?.AiRecovery is { Enabled: true } recoverySettings)
+                    if (job.ScheduleId != null && store.GetScheduleById(job.ScheduleId)?.AiRecovery is { Enabled: true } recoverySettings)
                     {
                         try
                         {

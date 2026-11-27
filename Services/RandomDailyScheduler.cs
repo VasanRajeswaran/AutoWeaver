@@ -48,6 +48,40 @@ public sealed class RandomDailyScheduler
         return changed;
     }
 
+    // ------------------------------------------------------------------ runs held behind a longer run (0.21)
+    /// <summary>
+    /// The longest a run held behind other runs still starts late. Beyond it the run is missed as before, so a plan can
+    /// never wait forever (for example after a run that hung for half a day).
+    /// </summary>
+    public static readonly TimeSpan LongestHold = TimeSpan.FromHours(12);
+
+    /// <summary>
+    /// Another scheduled run is still going (it took longer than planned): every run of <paramref name="schedule"/> that has
+    /// come due is held. A held run is not missed for being past its fixed-time grace or its window; it starts as soon as
+    /// the machine is free, the longest-waiting first. Only runs that could still start right now are held, unless
+    /// <paramref name="since"/> is given: then every run that came due after that moment is held too (the caller was busy
+    /// running and could not look while it ran). Returns whether anything changed.
+    /// </summary>
+    public static bool HoldBehindRun(WorkflowSchedule schedule, DateTimeOffset now, string what, DateTimeOffset? since = null)
+    {
+        if (!schedule.Enabled) return false;
+        var changed = false;
+        foreach (var slot in schedule.Slots.Where(slot => slot.Status == ScheduledRunStatus.Pending && !slot.HeldBehindRun && slot.DueAt <= now))
+        {
+            var stillOpen = since is { } from && slot.DueAt >= from
+                || (schedule.Mode == "fixed" ? now - slot.DueAt <= ScheduleStore.FixedGrace : schedule.PlanEndsAt > now);
+            if (!stillOpen || slot.Revision != schedule.Revision) continue;
+            slot.HeldBehindRun = true;
+            if (slot.Message == null || slot.Message.StartsWith(WaitingPrefix, StringComparison.Ordinal))
+                slot.Message = Bounded($"{WaitingPrefix}{what} is still running; this run starts as soon as it finishes.");
+            changed = true;
+        }
+        return changed;
+    }
+
+    /// <summary>A held run that has not waited too long: it is still started, late, rather than missed.</summary>
+    private static bool StillHeld(ScheduledRun slot, DateTimeOffset now) => slot.HeldBehindRun && now - slot.DueAt <= LongestHold;
+
     /// <summary>A missed run's reason, with why it was waiting when it was.</summary>
     private static string MissReason(ScheduledRun slot, string reason) =>
         slot.Message?.StartsWith(WaitingPrefix, StringComparison.Ordinal) == true ? reason + " It could not start: " + slot.Message[WaitingPrefix.Length..] : reason;
@@ -106,6 +140,8 @@ public sealed class RandomDailyScheduler
         ScheduleStore.Validate(schedule);
         var changed = ExpireWindow(schedule, now);
         if (!schedule.Enabled || schedule.Slots.Any(slot => slot.Status == ScheduledRunStatus.Running)) return changed;
+        // A run held behind a longer run (0.21) keeps its day's plan until it has started.
+        if (schedule.Slots.Any(slot => slot.Status == ScheduledRunStatus.Pending && slot.HeldBehindRun)) return changed;
         var today = DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(now, _timeZone).DateTime);
         if (schedule.PlanDate != null && (schedule.PlanEndsAt > now || schedule.PlanDate > today)) return changed;
         var date = today;
@@ -425,8 +461,11 @@ public sealed class RandomDailyScheduler
     {
         ExpireWindow(schedule, now);
         MissSleptThrough(schedule, now);
-        if (!schedule.Enabled || schedule.PlanDate == null || schedule.PlanStartsAt > now || schedule.PlanEndsAt <= now
-            || schedule.Slots.Any(slot => slot.Status == ScheduledRunStatus.Running) || !InsideLocalWindow(schedule, now)) return null;
+        // A run held behind a longer run (0.21) starts as soon as the machine is free, even after its window has closed.
+        var held = schedule.Slots.Any(slot => slot.Status == ScheduledRunStatus.Pending && slot.DueAt <= now && StillHeld(slot, now));
+        if (!schedule.Enabled || schedule.PlanDate == null || schedule.PlanStartsAt > now
+            || !held && (schedule.PlanEndsAt <= now || !InsideLocalWindow(schedule, now))
+            || schedule.Slots.Any(slot => slot.Status == ScheduledRunStatus.Running)) return null;
         var lastStart = schedule.Slots.Where(s => s.StartedAt != null).Select(s => s.StartedAt!.Value).DefaultIfEmpty(DateTimeOffset.MinValue).Max();
         if (schedule.Mode == "random" && now - lastStart < TimeSpan.FromMinutes(schedule.MinimumGapMinutes)) return null;
         MissLateFixed(schedule, now);
@@ -447,7 +486,7 @@ public sealed class RandomDailyScheduler
     {
         if (schedule.Mode != "fixed") return false;
         var changed = false;
-        foreach (var late in schedule.Slots.Where(s => s.Status == ScheduledRunStatus.Pending && now - s.DueAt > ScheduleStore.FixedGrace))
+        foreach (var late in schedule.Slots.Where(s => s.Status == ScheduledRunStatus.Pending && now - s.DueAt > ScheduleStore.FixedGrace && !StillHeld(s, now)))
         { Finish(late, ScheduledRunStatus.Missed, now, MissReason(late, "Could not start within 30 minutes of its fixed time.")); changed = true; }
         return changed;
     }
@@ -475,8 +514,8 @@ public sealed class RandomDailyScheduler
     {
         if (schedule.PlanEndsAt == null || now < schedule.PlanEndsAt) return false;
         var changed = false;
-        foreach (var slot in schedule.Slots.Where(slot => slot.Status == ScheduledRunStatus.Pending))
-        { Finish(slot, ScheduledRunStatus.Missed, now, MissReason(slot, "The daily window ended before this run could start.")); changed = true; }
+        foreach (var slot in schedule.Slots.Where(slot => slot.Status == ScheduledRunStatus.Pending && !StillHeld(slot, now)))
+        { Finish(slot, ScheduledRunStatus.Missed, now, MissReason(slot, slot.HeldBehindRun ? "It waited behind other runs for more than 12 hours." : "The daily window ended before this run could start.")); changed = true; }
         return changed;
     }
     private bool InsideLocalWindow(WorkflowSchedule schedule, DateTimeOffset now)

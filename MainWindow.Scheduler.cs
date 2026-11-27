@@ -25,14 +25,14 @@ public partial class MainWindow
                 _activeJobs = window._unattendedWorker.GetJobs().Where(job => job.Status is BackgroundJobStatus.Running or BackgroundJobStatus.Paused).ToList();
                 // 0.20.6 diagnostics: the worker's heartbeat and which schedules its queue holds.
                 _workerStatus = window._unattendedWorker.GetStatus();
-                _queued = window._unattendedWorker.GetSchedules().Select(schedule => schedule.WorkflowId).ToHashSet(StringComparer.OrdinalIgnoreCase);
+                _queued = window._unattendedWorker.GetSchedules().Select(schedule => schedule.Id).ToHashSet(StringComparer.OrdinalIgnoreCase);
             }
             catch (Exception ex) when (ex is System.IO.IOException or System.IO.InvalidDataException or UnauthorizedAccessException or System.Text.Json.JsonException) { /* A busy queue: the next refresh reads it. */ }
         }
         private BackgroundWorkerStatus? _workerStatus;
         private HashSet<string>? _queued;
         public BackgroundWorkerStatus? WorkerStatus { get { if (_workerStatus == null) ReadJobs(); return _workerStatus; } }
-        public bool? InWorkerQueue(WorkflowSchedule schedule) { if (_queued == null) ReadJobs(); return _queued?.Contains(schedule.WorkflowId); }
+        public bool? InWorkerQueue(WorkflowSchedule schedule) { if (_queued == null) ReadJobs(); return _queued?.Contains(schedule.Id); }
         public BackgroundJob? ActiveRun(WorkflowSchedule schedule)
         {
             if (_activeJobs == null) ReadJobs();
@@ -59,7 +59,7 @@ public partial class MainWindow
         }
         public void SetPauseLimit(TimeSpan limit) => window._unattendedWorker.SetPauseLimit(limit);
         public void Save(WorkflowSchedule schedule) => window.SaveSchedule(schedule);
-        public void Delete(WorkflowSchedule schedule) => window.DeleteSchedule(schedule.WorkflowId);
+        public void Delete(WorkflowSchedule schedule) => window.DeleteOneSchedule(schedule.Id);
         public Workflow? LoadWorkflow(string workflowId) => Guid.TryParse(workflowId, out var id)
             ? window._store.LoadAll().FirstOrDefault(flow => Guid.TryParse(flow.Id, out var other) && other == id) : null;
         public void ImportWorkflow(Workflow workflow)
@@ -94,7 +94,7 @@ public partial class MainWindow
         catch (Exception ex) { Log("The scheduler could not open: " + ex.Message); UiDialog.Show(this, ex.Message, "Schedule needs attention"); }
     }
 
-    /// <summary>Saves one workflow's schedule to the server worker and to the studio's list, replacing any earlier one.</summary>
+    /// <summary>Saves one schedule to the server worker and to the studio's list (a workflow may have several, 0.21).</summary>
     private void SaveSchedule(WorkflowSchedule result)
     {
         result.Unattended = true;
@@ -102,15 +102,25 @@ public partial class MainWindow
         SaveUnattendedSchedule(result);
         // The worker's queue reconciles the saved settings with its own plan (runs it has started today are kept and
         // count), so the studio keeps the worker's copy, not the one the editor drew from a copy that may be out of date.
-        try { if (_unattendedWorker.GetSchedule(result.WorkflowId) is { } saved) result = saved; }
+        try { if (_unattendedWorker.GetScheduleById(result.Id) is { } saved) result = saved; }
         catch (Exception ex) when (ex is System.IO.IOException or System.IO.InvalidDataException or UnauthorizedAccessException or System.Text.Json.JsonException) { /* the next refresh reads it */ }
-        var replacement = _schedules.Where(schedule => schedule.Id != result.Id && schedule.WorkflowId != result.WorkflowId).Append(result).ToList();
+        var replacement = _schedules.Where(schedule => schedule.Id != result.Id).Append(result).ToList();
         _scheduleStore.Save(replacement); _schedules = replacement;
         UpdateScheduleStatus();
         SchedulePublisher.Publish(_schedules, "studio", force: true); // AW Jobs shows the change straight away.
         Log(result.Enabled ? $"Scheduled {result.WorkflowName}: {ScheduleText.Summary(result)}." : $"Schedule for {result.WorkflowName} saved switched off.");
     }
 
+    /// <summary>Removes one schedule; the workflow's other schedules stay.</summary>
+    private void DeleteOneSchedule(string scheduleId)
+    {
+        _unattendedWorker.DeleteScheduleById(scheduleId);
+        var remaining = _schedules.Where(schedule => !string.Equals(schedule.Id, scheduleId, StringComparison.OrdinalIgnoreCase)).ToList();
+        if (remaining.Count != _schedules.Count) { _scheduleStore.Save(remaining); _schedules = remaining; UpdateScheduleStatus(); }
+        SchedulePublisher.Publish(_schedules, "studio", force: true);
+    }
+
+    /// <summary>Removes every schedule of a workflow (the workflow was deleted).</summary>
     private void DeleteSchedule(string workflowId)
     {
         _unattendedWorker.DeleteSchedule(workflowId);

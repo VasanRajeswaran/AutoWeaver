@@ -2,15 +2,15 @@ using System.Windows;
 using System.Windows.Controls;
 using AutoWeaver.Services;
 namespace AutoWeaver;
-public sealed class ServerWorkerWindow : Window
+public sealed class ServerWorkerWindow : HostableWindow
 {
     public ServerWorkerWindow()
     {
         SetResourceReference(StyleProperty, typeof(Window));
-        Title = "AutoWeaver · Install server worker"; Width = 620; Height = 490; SizeToContent = SizeToContent.Manual;
+        Title = "AutoWeaver · Server worker"; Width = 620; Height = 490; SizeToContent = SizeToContent.Manual;
         ResizeMode = ResizeMode.NoResize; WindowStartupLocation = WindowStartupLocation.CenterOwner;
         var panel = new StackPanel { Margin = new Thickness(24) };
-        panel.Children.Add(new TextBlock { Text = "Install server worker", FontSize = 23, FontWeight = FontWeights.SemiBold });
+        panel.Children.Add(UiTheme.PageTitle("Server worker"));
         panel.Children.Add(new TextBlock { Text = "Run scheduled workflows after Windows sign-out. The server worker starts with Windows and remains active when the desktop app closes. Keep this release folder in its current location.", TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0,12,0,16) });
         panel.Children.Add(new TextBlock { Text = "Windows account" });
         panel.Children.Add(new TextBox { Text = ServerWorkerInstaller.Account, IsReadOnly = true, Margin = new Thickness(0,6,0,12) });

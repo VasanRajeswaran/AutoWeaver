@@ -332,7 +332,7 @@ public static class FirewallEnforcement
     {
         if (ProxyFirewallExceptions.ParseLiteral(address) is not { } ip) return (false, "under the kill switch a proxy must be given by its IP address (its name is never looked up)");
         var normalized = ip.ToString();
-        if (!ProxyFirewallExceptions.Load(EngineStore.Root).Contains(new ProxyException(normalized, port))) return (false, "this proxy is not allowed while the kill switch is on (Browser & VPN › Proxies › Allow while the kill switch is on)");
+        if (!ProxyFirewallExceptions.Load(EngineStore.Root).Contains(new ProxyException(normalized, port))) return (false, "this proxy is not allowed while the kill switch is on (Preferences › Network › Proxies › Allow while the kill switch is on)");
         try
         {
             using var once = RuleSnapshot();

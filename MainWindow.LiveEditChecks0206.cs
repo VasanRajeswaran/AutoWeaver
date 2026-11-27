@@ -35,7 +35,7 @@ public partial class MainWindow
         // The step that is executing: edited through a draft; the running wait is not changed halfway.
         select([wait]);
         var draft = window.CurrentEditStep;
-        var isDraft = draft != null && !ReferenceEquals(draft, wait) && window.RunningEditNote.Visibility == Visibility.Visible && window.EditorPanel.IsEnabled;
+        var isDraft = draft != null && !ReferenceEquals(draft, wait) && window.EditorPanel.IsEnabled;
         if (draft != null) draft.Label = "Wait 3 s (edited while running)";
         var liveUntouched = wait.Label == "Wait 3 s";
 

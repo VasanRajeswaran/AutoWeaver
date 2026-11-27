@@ -12,7 +12,7 @@ namespace AutoWeaver;
 /// Firewall kill switch. Read-only actions run in this process; Install and Emergency disable run in a separate
 /// AutoWeaver process started with administrator rights (Windows asks first), and stream their progress here.
 /// </summary>
-public sealed class KillSwitchWindow : Window
+public sealed class KillSwitchWindow : HostableWindow
 {
     private readonly TextBlock _state = new() { TextWrapping = TextWrapping.Wrap, FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 12, 0, 12) };
     private readonly TextBox _output = new()
@@ -31,7 +31,7 @@ public sealed class KillSwitchWindow : Window
         Title = "AutoWeaver · Network kill switch"; Width = 980; Height = 760; MinWidth = 700; MinHeight = 500; WindowStartupLocation = WindowStartupLocation.CenterOwner;
         var grid = new Grid { Margin = new Thickness(24, 20, 24, 20) };
         for (var i = 0; i < 5; i++) grid.RowDefinitions.Add(new RowDefinition { Height = i == 3 ? new GridLength(1, GridUnitType.Star) : GridLength.Auto });
-        var title = new TextBlock { Text = "Network kill switch", FontSize = 22, FontWeight = FontWeights.SemiBold };
+        var title = UiTheme.PageTitle("Network kill switch");
         var hint = new TextBlock
         {
             TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 8, 0, 0), Foreground = (Brush)Application.Current.Resources["Muted"],
@@ -64,7 +64,7 @@ public sealed class KillSwitchWindow : Window
         {
             var preview = (await Task.Run(() => KillSwitch.Preconditions(Engines, App))).Where(p => !p.Ok).ToList();   // off the UI thread (0.20.0)
             if (preview.Count > 0) { _output.Text = "Not ready to install:" + Environment.NewLine + string.Join(Environment.NewLine, preview.Select(p => "  STOP  " + p.Line)); return; }
-            if (UiDialog.Show(this,
+            if (UiDialog.Show(DialogOwner,
                     "This changes Windows Firewall on this computer:\n\n" +
                     "• block rules for AutoWeaver's own browsers and helpers (nothing else),\n" +
                     "• a SYSTEM task that keeps them current after browser updates,\n" +
@@ -76,7 +76,7 @@ public sealed class KillSwitchWindow : Window
         }, primary: true);
         Action("Emergency disable", async () =>
         {
-            if (UiDialog.Show(this, "Remove the kill switch now? The sync task is removed first, then every AutoWeaver block rule, then the machine policy.\n\nBrowsers keep using the VPN gateway, which still blocks when the VPN is down; nothing switches to your normal connection.\n\nWindows will ask for administrator permission.",
+            if (UiDialog.Show(DialogOwner, "Remove the kill switch now? The sync task is removed first, then every AutoWeaver block rule, then the machine policy.\n\nBrowsers keep using the VPN gateway, which still blocks when the VPN is down; nothing switches to your normal connection.\n\nWindows will ask for administrator permission.",
                     "Emergency disable", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes) return;
             await RunElevatedAsync("--kill-switch-disable");
         }, danger: true);

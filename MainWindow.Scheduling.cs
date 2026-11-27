@@ -97,7 +97,12 @@ public partial class MainWindow
             if (!candidate.Any(schedule => schedule.Slots.Any(slot => slot.Status == ScheduledRunStatus.Pending && slot.DueAt <= now))) return;
             // One workflow at a time on this machine: wait while the background worker is running a job.
             using var runLease = _unattendedWorker.TryAcquireRunLease();
-            if (runLease == null) return;
+            if (runLease == null)
+            {
+                // 0.21: the run ahead is taking longer than planned; due runs wait for it and start straight after it.
+                if (HoldStudioSchedules("A background run", null, now)) _scheduleStore.Save(_schedules);
+                return;
+            }
             foreach (var schedule in candidate)
             {
                 var run = _scheduler.ClaimDue(schedule, now);
@@ -105,6 +110,8 @@ public partial class MainWindow
                 if (run.Message?.StartsWith("Daylight saving", StringComparison.Ordinal) == true) Log(run.Message);
                 _scheduleStore.Save(_schedules); // Persist the claim before navigation, fetching or input.
                 await RunScheduledAsync(schedule, run);
+                // 0.21: runs that came due while this one ran (ticks rest during a run) start straight after it.
+                if (HoldStudioSchedules($"'{schedule.WorkflowName}'", run.StartedAt, DateTimeOffset.Now)) _scheduleStore.Save(_schedules);
                 break;
             }
         }
@@ -117,6 +124,13 @@ public partial class MainWindow
         }
         finally { _scheduleTicking = false; }
     }
+    private bool HoldStudioSchedules(string what, DateTimeOffset? since, DateTimeOffset now)
+    {
+        var changed = false;
+        foreach (var schedule in _schedules.Where(schedule => schedule.Enabled && !schedule.Unattended)) changed |= RandomDailyScheduler.HoldBehindRun(schedule, now, what, since);
+        return changed;
+    }
+
     private async Task RunScheduledAsync(WorkflowSchedule schedule, ScheduledRun run)
     {
         ReplayOptions? options = null;

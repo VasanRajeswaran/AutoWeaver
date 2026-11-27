@@ -133,12 +133,12 @@ public partial class MainWindow
         try
         {
             bool exited;
-            try { exited = await _engine.ReleaseAsync(() => { BrowserHost.Child = BrowserPlaceholder; control.Dispose(); }, wait); }
+            try { exited = await _engine.ReleaseAsync(() => { PlaceholderLogo.Opacity = 0; BrowserHost.Child = BrowserPlaceholder; control.Dispose(); }, wait); }
             catch (Exception ex)
             {
                 // The engine or the control threw part-way: the control is still disposed here, and the process checked below.
                 Log("The Studio browser's release did not complete normally (" + ex.Message + "); finishing it.");
-                try { if (ReferenceEquals(BrowserHost.Child, control)) BrowserHost.Child = BrowserPlaceholder; control.Dispose(); } catch (Exception) { /* already disposed */ }
+                try { if (ReferenceEquals(BrowserHost.Child, control)) { PlaceholderLogo.Opacity = 0; BrowserHost.Child = BrowserPlaceholder; } control.Dispose(); } catch (Exception) { /* already disposed */ }
                 exited = owned != null && await owned.WaitForExitAsync(TimeSpan.FromSeconds(2));   // unknown without its process: not claimed
             }
             if (exited || owned == null) return exited;
@@ -157,21 +157,21 @@ public partial class MainWindow
     {
         var core = Browser.LiveCore();
         // Removed again when this browser is released (no handler may keep a released browser alive).
-        EventHandler<Microsoft.Web.WebView2.Core.CoreWebView2SourceChangedEventArgs> source = (_, _) => AddressBox.Text = _engine.CurrentUrl;
-        EventHandler<Microsoft.Web.WebView2.Core.CoreWebView2NavigationCompletedEventArgs> completed = (_, _) => AddressBox.Text = _engine.CurrentUrl;
+        EventHandler<Microsoft.Web.WebView2.Core.CoreWebView2SourceChangedEventArgs> source = (_, _) => { AddressBox.Text = _engine.CurrentUrl; ShowSiteSecurity(); };
+        EventHandler<Microsoft.Web.WebView2.Core.CoreWebView2NavigationCompletedEventArgs> completed = (_, e) => { AddressBox.Text = _engine.CurrentUrl; NoteNavigationSecurity(e); };
         core.SourceChanged += source; core.NavigationCompleted += completed;
         _engine.OnRelease(() => { core.SourceChanged -= source; core.NavigationCompleted -= completed; });
+        await WatchSiteSecurityAsync(core);
         AiModeBrowserStarted(core);
         if (_browserSettings != null) _browserSettings.RuntimeDefaultUserAgent = _engine.DefaultUserAgent;
         if (WindowState == WindowState.Minimized) core.MemoryUsageTargetLevel = Microsoft.Web.WebView2.Core.CoreWebView2MemoryUsageTargetLevel.Low;
-        await Task.CompletedTask;
     }
 
-    /// <summary>The setting (Browser menu): on by default; off keeps the Studio browser once it has started.</summary>
-    private void ReleaseBrowserSetting_Click(object sender, RoutedEventArgs e)
+    /// <summary>Preferences › General › Browser memory: on by default; off keeps the Studio browser once it has started.</summary>
+    private void SetReleaseBrowserSetting(bool on)
     {
         if (_browserSettings == null) return;
-        _browserSettings.ReleaseUnusedBrowser = ReleaseBrowserMenuItem.IsChecked;
+        _browserSettings.ReleaseUnusedBrowser = on;
         try { _browserSettingsStore.Save(_browserSettings); } catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException) { Log("The setting could not be saved: " + ex.Message); }
         Log(_browserSettings.ReleaseUnusedBrowser ? "Intelligent browser memory management is on: the Studio browser is released when the Studio is empty." : "Intelligent browser memory management is off: the Studio browser stays running once started.");
         if (_browserSettings.ReleaseUnusedBrowser) _ = _studioLifecycle.ReleaseIfUnusedAsync("memory management turned on");
@@ -204,6 +204,7 @@ public partial class MainWindow
         await _studioLifecycle.ReleaseIfUnusedAsync("the page was closed", immediately: true);
     });
 
+    private bool _logoDrawn;
     private void ShowStudioBrowserState(BrowserLifecycleState state)
     {
         var (text, detail) = state switch
@@ -224,6 +225,13 @@ public partial class MainWindow
             }
             catch (Exception ex) when (ex is IOException or UriFormatException or NotSupportedException or UnauthorizedAccessException) { PlaceholderLogo.Visibility = Visibility.Collapsed; }
         }
+        // The logo draws itself on each time it comes back: at start-up, and when the browser is released (a run ended,
+        // the page was closed). It is not replayed while it stays on screen.
+        if (state is BrowserLifecycleState.NotStarted or BrowserLifecycleState.Stopped or BrowserLifecycleState.Faulted)
+        {
+            if (!_logoDrawn) { _logoDrawn = true; LogoAnimation.Play(PlaceholderLogo); }
+        }
+        else { _logoDrawn = false; PlaceholderLogo.Opacity = 0; }   // hidden until the next draw-on
         PlaceholderTitle.Text = text; PlaceholderDetail.Text = detail;
         PlaceholderDetail.Visibility = detail.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
         BrowserStateText.Text = state switch
@@ -243,4 +251,21 @@ public partial class MainWindow
     [System.Runtime.InteropServices.DllImport("user32.dll")] private static extern IntPtr GetAncestor(IntPtr hwnd, uint flags);
     /// <summary>Whether the Studio window is in the foreground (does not need a browser).</summary>
     private bool StudioIsForeground => GetAncestor(GetForegroundWindow(), 2) == new WindowInteropHelper(this).Handle;
+
+    /// <summary>
+    /// The end of a run (finished, failed or stopped): once the run has let go of the Studio browser, it is released and
+    /// the Studio shows its logo again, which draws itself on. The run already emptied its page, so nothing is lost; this
+    /// happens even when the browser is otherwise kept running between uses. A page the person opens meanwhile keeps it.
+    /// </summary>
+    private void ReturnToLogoAfterRun()
+    {
+        if (_closing || _studioLifecycle == null) return;
+        _ = Dispatcher.BeginInvoke(async () =>
+        {
+            // The run finishes tidying up and ends its lease just after this; wait for both (bounded).
+            for (var i = 0; i < 150 && !_closing && (_running || _runConnectionPreparing || _studioLifecycle.Leases > 0); i++) await Task.Delay(100);
+            if (_closing || _running || _debugSession || _studioLifecycle.Leases > 0 || !_engine.PageIsAppBlank) return;
+            await _studioLifecycle.ReleaseIfUnusedAsync("the run ended", immediately: true, evenIfKeptRunning: true);
+        }, System.Windows.Threading.DispatcherPriority.ApplicationIdle);
+    }
 }

@@ -207,7 +207,7 @@ public sealed partial class WorkflowStore
                 File.WriteAllText(Path.Combine(folder, "README.txt"),
                     "These are workflow files as an earlier AutoWeaver (0.20.1 or older) saved them, copied by AutoWeaver " + AppVersion + " before it first saved them in its newer format (format 4).\r\n"
                     + "Earlier versions can't open format 4 files. To go back to an earlier AutoWeaver, copy the files you need from here into its Workflows folder.\r\n"
-                    + "Changes made since then are only in the newer files. To take a single workflow back with them, use File > Export For Earlier Version.\r\n");
+                    + "Changes made since then are only in the newer files. To take a single workflow back with them, use File › Export for Earlier Version.\r\n");
             if (kept > 0)
                 EarlierFormatBackedUp?.Invoke($"Kept the original{(kept == 1 ? "" : "s")} of {kept} workflow file{(kept == 1 ? "" : "s")} saved by an earlier AutoWeaver in {folder}, before saving in the newer format.");
         }

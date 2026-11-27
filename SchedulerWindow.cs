@@ -46,7 +46,7 @@ public interface ISchedulerHost
 
 /// <summary>
 /// The scheduler: every workflow's schedule as a card, the upcoming runs across all of them on one week
-/// timeline, and the actions (new, edit, on/off, delete, import, export). One schedule per workflow.
+/// timeline, and the actions (new, edit, on/off, delete, import, export). A workflow may have several schedules (0.21).
 /// </summary>
 public sealed class SchedulerWindow : Window
 {
@@ -96,7 +96,7 @@ public sealed class SchedulerWindow : Window
     /// <summary>A small rounded status label in its colour.</summary>
     internal static Border Pill(string text, Brush brush) => new()
     {
-        CornerRadius = new CornerRadius(9), Padding = new Thickness(8, 1, 8, 2), VerticalAlignment = VerticalAlignment.Center, Background = Soft(brush),
+        CornerRadius = new CornerRadius(3), Padding = new Thickness(6, 1, 6, 2), VerticalAlignment = VerticalAlignment.Center, Background = Soft(brush),
         Child = new TextBlock { Text = text, FontSize = 11, FontWeight = FontWeights.SemiBold, Foreground = brush }
     };
     private static Border Card(UIElement child, Thickness? padding = null)
@@ -127,8 +127,8 @@ public sealed class SchedulerWindow : Window
         actions.Children.Add(import); actions.Children.Add(_exportAll); actions.Children.Add(create);
         DockPanel.SetDock(actions, Dock.Right); header.Children.Add(actions);
         var titles = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
-        titles.Children.Add(new TextBlock { Text = "Schedules", FontSize = 22, FontWeight = FontWeights.SemiBold });
-        titles.Children.Add(new TextBlock { Text = "One schedule per workflow. Only one workflow runs at a time, so runs never overlap.", Foreground = MutedBrush, Margin = new Thickness(0, 2, 0, 0) });
+        titles.Children.Add(UiTheme.PageTitle("Schedules"));
+        titles.Children.Add(new TextBlock { Text = "A workflow can have several schedules. Clashing schedules cannot be turned on, and one run happens at a time.", Foreground = MutedBrush, Margin = new Thickness(0, 2, 0, 0) });
         header.Children.Add(titles);
 
         // Server worker: one coloured strip.
@@ -249,7 +249,7 @@ public sealed class SchedulerWindow : Window
         var today = DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(now, zone).DateTime);
         var forecast = ScheduleForecast.Build(schedules, today, 7, zone);
         // The timeline's "now" line and the countdown move; the cards and lists are rebuilt only when something changed.
-        _timeline.Show(forecast, schedules.Where(s => s.Enabled).Select(s => s.WorkflowId).ToList(), today, 7, zone, now);
+        _timeline.Show(forecast, schedules.Where(s => s.Enabled).Select(s => s.Id).ToList(), today, 7, zone, now);
         RenderNext(schedules, now, zone);
         var status = _host.WorkerStatus;
         var key = Key(schedules) + "#" + _worker?.IsActive + "#" + today + "#" + status?.IsRunning + "/" + status?.Message;
@@ -257,8 +257,13 @@ public sealed class SchedulerWindow : Window
         _shownKey = key;
         _exportAll.IsEnabled = schedules.Count > 0;
         _cardsTitle.Text = schedules.Count == 0 ? "Your schedules" : $"Your schedules · {schedules.Count}";
-        var active = schedules.Where(s => s.Enabled).Select(s => s.WorkflowId).ToList();
+        var active = schedules.Where(s => s.Enabled).Select(s => s.Id).ToList();
         _cards.Children.Clear();
+        // The conflict manager (0.21): schedules that are on and clash (possible only for schedules turned on before it
+        // existed) are named here; turning a schedule on is refused while it would clash.
+        var clashes = ScheduleConflictManager.CheckAll(schedules, today);
+        if (clashes.Count > 0)
+            _cards.Children.Add(new Border { Margin = new Thickness(0, 0, 0, 10), Child = UiTheme.Banner("These schedules clash. Whichever run starts second waits for the first to finish:\n• " + string.Join("\n• ", clashes), UiStatus.Warning) });
         foreach (var schedule in schedules) _cards.Children.Add(ScheduleCard(schedule, active, now, zone));
         if (_focus != null && _cards.Children.OfType<FrameworkElement>().FirstOrDefault(card => card.Tag as string == _focus) is { } focused)
         { _focus = null; Dispatcher.BeginInvoke(() => focused.BringIntoView(), DispatcherPriority.Loaded); }
@@ -266,7 +271,7 @@ public sealed class SchedulerWindow : Window
         if (schedules.Count == 0 && _empty.Child == null) _empty.Child = EmptyState();
         _legend.Children.Clear();
         foreach (var schedule in schedules.Where(s => s.Enabled))
-            _legend.Children.Add(ScheduleEditorWindow.LegendItem(schedule.WorkflowName, WeekTimeline.ColorFor(active, schedule.WorkflowId), strong: true));
+            _legend.Children.Add(ScheduleEditorWindow.LegendItem(ScheduleText.Name(schedule, schedules), WeekTimeline.ColorFor(active, schedule.Id), strong: true));
         _legend.Visibility = _legend.Children.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
         RenderUpcoming(forecast, active, now, zone, today);
     }
@@ -303,7 +308,7 @@ public sealed class SchedulerWindow : Window
         var today = DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(now, zone).DateTime);
         var running = schedules.FirstOrDefault(s => s.Slots.Any(slot => slot.Status == ScheduledRunStatus.Running));
         var next = ScheduleForecast.Next(schedules);
-        var active = schedules.Where(s => s.Enabled).Select(s => s.WorkflowId).ToList();
+        var active = schedules.Where(s => s.Enabled).Select(s => s.Id).ToList();
         _hero.Children.Clear();
         var top = new DockPanel();
         string big, sub; Brush bigBrush = TextBrush; Border? chip = null; WorkflowSchedule? who = null;
@@ -335,8 +340,8 @@ public sealed class SchedulerWindow : Window
         if (who != null)
         {
             var name = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 6, 0, 0) };
-            name.Children.Add(new Border { Width = 9, Height = 9, CornerRadius = new CornerRadius(5), Background = new SolidColorBrush(WeekTimeline.ColorFor(active, who.WorkflowId)), Margin = new Thickness(0, 0, 8, 0), VerticalAlignment = VerticalAlignment.Center });
-            name.Children.Add(new TextBlock { Text = who.WorkflowName, FontSize = 13.5, VerticalAlignment = VerticalAlignment.Center });
+            name.Children.Add(new Border { Width = 9, Height = 9, CornerRadius = new CornerRadius(5), Background = new SolidColorBrush(WeekTimeline.ColorFor(active, who.Id)), Margin = new Thickness(0, 0, 8, 0), VerticalAlignment = VerticalAlignment.Center });
+            name.Children.Add(new TextBlock { Text = ScheduleText.Name(who, schedules), FontSize = 13.5, VerticalAlignment = VerticalAlignment.Center });
             _hero.Children.Add(name);
         }
     }
@@ -384,11 +389,11 @@ public sealed class SchedulerWindow : Window
                 var time = new TextBlock { Text = row.Time, FontSize = 12.5, FontWeight = row.At == null ? FontWeights.Normal : FontWeights.SemiBold, Foreground = done ? DimBrush : row.At == null ? MutedBrush : TextBrush, VerticalAlignment = VerticalAlignment.Center };
                 System.Windows.Documents.Typography.SetNumeralAlignment(time, FontNumeralAlignment.Tabular);
                 line.Children.Add(time);
-                var color = new SolidColorBrush(WeekTimeline.ColorFor(order, row.Day.Schedule.WorkflowId));
+                var color = new SolidColorBrush(WeekTimeline.ColorFor(order, row.Day.Schedule.Id));
                 var dot = new Border { Width = 8, Height = 8, CornerRadius = new CornerRadius(4), VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Left };
                 if (row.At == null) { dot.BorderBrush = color; dot.BorderThickness = new Thickness(1.5); } else dot.Background = color;
                 Grid.SetColumn(dot, 1); line.Children.Add(dot);
-                var name = new TextBlock { Text = row.Day.Schedule.WorkflowName, FontSize = 12.5, Foreground = done ? MutedBrush : TextBrush, TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center };
+                var name = new TextBlock { Text = ScheduleText.Name(row.Day.Schedule, _host.Schedules), FontSize = 12.5, Foreground = done ? MutedBrush : TextBrush, TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center };
                 Grid.SetColumn(name, 2); line.Children.Add(name);
                 var state = row.At == null ? (row.Text, MutedBrush)
                     : row.Status == ScheduledRunStatus.Running && _host.ActiveRun(row.Day.Schedule)?.Status == BackgroundJobStatus.Paused ? ("Paused", Warning)
@@ -413,7 +418,7 @@ public sealed class SchedulerWindow : Window
         var run = running ? _host.ActiveRun(schedule) : null;
         var runPaused = run?.Status == BackgroundJobStatus.Paused;
         var pausing = run is { Status: BackgroundJobStatus.Running, PauseRequested: true, CancelRequested: false };
-        var color = schedule.Enabled ? WeekTimeline.ColorFor(activeOrder, schedule.WorkflowId) : UiTheme.C("LineStrong");
+        var color = schedule.Enabled ? WeekTimeline.ColorFor(activeOrder, schedule.Id) : UiTheme.C("LineStrong");
         var stack = new StackPanel { Margin = new Thickness(16, 13, 12, 10) };
 
         var top = new DockPanel();
@@ -423,7 +428,10 @@ public sealed class SchedulerWindow : Window
         DockPanel.SetDock(toggle, Dock.Right); top.Children.Add(toggle);
         var pill = runPaused ? Pill("Run Paused", Warning) : running ? Pill("Running", Good) : needsAttention ? Pill("Paused", Warning) : !schedule.Enabled ? Pill("Off", MutedBrush) : null;
         if (pill != null) { DockPanel.SetDock(pill, Dock.Right); top.Children.Add(pill); }
-        top.Children.Add(new TextBlock { Text = schedule.WorkflowName, FontSize = 14.5, FontWeight = FontWeights.SemiBold, Foreground = schedule.Enabled ? TextBrush : MutedBrush, TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center });
+        // The colour that ties the card to its row on the week timeline: a small square before the name (no stripe).
+        var swatch = new Border { Width = 9, Height = 9, CornerRadius = new CornerRadius(2), Background = new SolidColorBrush(color), Margin = new Thickness(0, 1, 8, 0), VerticalAlignment = VerticalAlignment.Center };
+        DockPanel.SetDock(swatch, Dock.Left); top.Children.Add(swatch);
+        top.Children.Add(new TextBlock { Text = ScheduleText.Name(schedule, _host.Schedules), FontSize = 14.5, FontWeight = FontWeights.SemiBold, Foreground = schedule.Enabled ? TextBrush : MutedBrush, TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center });
         stack.Children.Add(top);
 
         var retries = ScheduledRunRetry.RetriesOf(schedule);
@@ -486,14 +494,10 @@ public sealed class SchedulerWindow : Window
             () => { if (!_details.Remove(schedule.Id)) _details.Add(schedule.Id); }, "The Server Worker's plan for this schedule: revision, next run, pending runs, last result, worker sync and reasons");
         Action("edit_20_regular", "Edit", "Subtle", () => Edit(schedule), "Change the days, runs, times and retries");
         Action("arrow_export_ltr_20_regular", "Export", "Subtle", () => Export([schedule]), "Export this schedule to a .weaver file");
-        Action("delete_20_regular", "", "Danger", () => Delete(schedule), "Delete this schedule (the workflow is kept)");
+        Action("delete_20_regular", "", "Subtle", () => Delete(schedule), "Delete this schedule (the workflow is kept)");
 
         // A colour stripe on the left ties the card to its colour on the week timeline.
-        var grid = new Grid();
-        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(4) }); grid.ColumnDefinitions.Add(new ColumnDefinition());
-        grid.Children.Add(new Border { Background = new SolidColorBrush(color), CornerRadius = new CornerRadius(10, 0, 0, 10) });
-        Grid.SetColumn(stack, 1); grid.Children.Add(stack);
-        var card = Card(grid, new Thickness(0));
+        var card = Card(stack, new Thickness(0));
         card.Margin = new Thickness(0, 0, 0, 10); card.Tag = schedule.Id;
         if (needsAttention) card.BorderBrush = Soft(Warning, 0x55);
         card.MouseEnter += (_, _) => { if (!needsAttention) card.BorderBrush = (Brush)Application.Current.Resources["FieldHover"]; };
@@ -517,8 +521,8 @@ public sealed class SchedulerWindow : Window
             Item("Stop Run", "stop_20_filled", () => StopRun(schedule, run));
         }
         menu.Items.Add(new Separator());
-        Item("Duplicate To Another Workflow", "copy_20_regular", () => Duplicate(schedule));
-        Item("Change Workflow", "arrow_sync_20_regular", () => ChangeWorkflow(schedule), !running);
+        Item("Duplicate…", "copy_20_regular", () => Duplicate(schedule));
+        Item("Change Workflow…", "arrow_sync_20_regular", () => ChangeWorkflow(schedule), !running);
         menu.Items.Add(new Separator());
         Item("Export", "arrow_export_ltr_20_regular", () => Export([schedule]));
         Item("Delete", "delete_20_regular", () => Delete(schedule));
@@ -526,12 +530,9 @@ public sealed class SchedulerWindow : Window
         return card;
     }
 
-    /// <summary>Saved workflows that do not have a schedule yet (each workflow has at most one).</summary>
-    private List<ScheduleWorkflow> FreeWorkflows()
-    {
-        var taken = _host.Schedules.Select(s => s.WorkflowId).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        return _host.Workflows().Where(w => !taken.Contains(w.Id)).ToList();
-    }
+    /// <summary>Saved workflows a schedule can be given to; a workflow may have any number of schedules (0.21).</summary>
+    private List<ScheduleWorkflow> FreeWorkflows(string? except = null) =>
+        _host.Workflows().Where(w => !string.Equals(w.Id, except, StringComparison.OrdinalIgnoreCase)).ToList();
 
     /// <summary>A copy with no run times or history: the settings only, as a new schedule.</summary>
     private static WorkflowSchedule FreshCopy(WorkflowSchedule schedule)
@@ -542,12 +543,12 @@ public sealed class SchedulerWindow : Window
         return copy;
     }
 
-    /// <summary>The same days, runs, times, retries, spacing and stop date for another workflow. It arrives switched off.</summary>
+    /// <summary>The same days, runs, times, retries, spacing and stop date, for this workflow or another. It arrives switched off.</summary>
     private void Duplicate(WorkflowSchedule schedule)
     {
         var free = FreeWorkflows();
-        if (free.Count == 0) throw new InvalidOperationException("Every saved workflow already has a schedule. Save another workflow first (each workflow has one schedule).");
-        var target = WorkflowPickerWindow.Pick(this, "Duplicate schedule", $"Use the settings of '{schedule.WorkflowName}' for another workflow. The copy arrives switched off, so you can review it first.", free);
+        if (free.Count == 0) throw new InvalidOperationException("Save a workflow with at least one enabled step first.");
+        var target = WorkflowPickerWindow.Pick(this, "Duplicate schedule", $"Copy the settings of '{schedule.WorkflowName}' into a new schedule, for this workflow or another one. The copy arrives switched off, so you can change its times first.", free);
         if (target == null) return;
         var copy = FreshCopy(schedule);
         copy.Id = Guid.NewGuid().ToString("N"); copy.WorkflowId = target.Id; copy.WorkflowName = target.Name;
@@ -560,8 +561,8 @@ public sealed class SchedulerWindow : Window
     private void ChangeWorkflow(WorkflowSchedule schedule)
     {
         if (schedule.Slots.Any(slot => slot.Status == ScheduledRunStatus.Running)) throw new InvalidOperationException("Wait until the current run finishes, then change the workflow.");
-        var free = FreeWorkflows();
-        if (free.Count == 0) throw new InvalidOperationException("Every other saved workflow already has a schedule. Save another workflow first (each workflow has one schedule).");
+        var free = FreeWorkflows(except: schedule.WorkflowId);
+        if (free.Count == 0) throw new InvalidOperationException("There is no other saved workflow to move this schedule to.");
         var target = WorkflowPickerWindow.Pick(this, "Change workflow", $"Run this schedule's days, times and settings with a different workflow instead of '{schedule.WorkflowName}'.", free);
         if (target == null) return;
         var moved = FreshCopy(schedule);
@@ -572,8 +573,14 @@ public sealed class SchedulerWindow : Window
             if (TurnOnBlocker() is { } blocker) { moved.Enabled = false; moved.PauseReason = "Turned off: " + blocker; turnedOff = true; }
             else
             {
-                _planner.EnsurePlan(moved, DateTimeOffset.Now, date => ScheduleConflicts.Reserved(Others(schedule.WorkflowId).Where(s => s.WorkflowId != moved.WorkflowId), date, _planner.TimeZone));
-                turnedOff = !moved.Enabled;
+                var today = DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(DateTimeOffset.Now, _planner.TimeZone).DateTime);
+                if (ScheduleConflictManager.Check(moved, Others(schedule.Id), today) is { Count: > 0 } clashes)
+                { moved.Enabled = false; moved.PauseReason = "Turned off: it clashes with another schedule. " + clashes[0]; turnedOff = true; }
+                else
+                {
+                    _planner.EnsurePlan(moved, DateTimeOffset.Now, date => ScheduleConflicts.Reserved(Others(schedule.Id), date, _planner.TimeZone));
+                    turnedOff = !moved.Enabled;
+                }
             }
         }
         // The old workflow's schedule (and its place in the worker's queue) goes first, then the new one is saved.
@@ -584,7 +591,8 @@ public sealed class SchedulerWindow : Window
 
     // ---- Actions ----
 
-    private IReadOnlyList<WorkflowSchedule> Others(string workflowId) => _host.Schedules.Where(s => s.WorkflowId != workflowId).ToList();
+    /// <summary>Every schedule except the one with this ID (other schedules of the same workflow included, 0.21).</summary>
+    private IReadOnlyList<WorkflowSchedule> Others(string scheduleId) => _host.Schedules.Where(s => !string.Equals(s.Id, scheduleId, StringComparison.OrdinalIgnoreCase)).ToList();
 
     private void Edit(WorkflowSchedule? schedule)
     {
@@ -594,18 +602,15 @@ public sealed class SchedulerWindow : Window
             choices = [workflows.FirstOrDefault(w => w.Id == schedule.WorkflowId) ?? new ScheduleWorkflow(schedule.WorkflowId, schedule.WorkflowName)];
         else
         {
-            // One schedule per workflow: offer only the workflows that do not have one yet.
-            var taken = _host.Schedules.Select(s => s.WorkflowId).ToHashSet();
-            choices = workflows.Where(w => !taken.Contains(w.Id)).ToList();
-            if (choices.Count == 0)
-                throw new InvalidOperationException(workflows.Count == 0 ? "Save a workflow with at least one enabled step first; then it can be scheduled."
-                    : "Every saved workflow already has a schedule. Edit one of them, or save another workflow first.");
+            // Any workflow, including one that already has schedules (0.21): the conflict manager keeps them apart.
+            choices = workflows;
+            if (choices.Count == 0) throw new InvalidOperationException("Save a workflow with at least one enabled step first; then it can be scheduled.");
         }
-        var editor = new ScheduleEditorWindow(choices, schedule, schedule == null ? _host.Schedules : Others(schedule.WorkflowId), TurnOnBlocker, _host.CurrentWorkflowId) { Owner = this };
+        var editor = new ScheduleEditorWindow(choices, schedule, schedule == null ? _host.Schedules : Others(schedule.Id), TurnOnBlocker, _host.CurrentWorkflowId) { Owner = this };
         if (editor.ShowDialog() != true || editor.Result == null) return;
         _host.Save(editor.Result);
         // What the Server Worker planned from it (its copy is the one that runs), not the editor's own idea.
-        var saved = _host.Schedules.FirstOrDefault(s => s.WorkflowId == editor.Result.WorkflowId) ?? editor.Result;
+        var saved = _host.Schedules.FirstOrDefault(s => s.Id == editor.Result.Id) ?? editor.Result;
         var next = saved.Slots.Where(slot => slot.Status == ScheduledRunStatus.Pending && slot.Revision == saved.Revision).OrderBy(slot => slot.DueAt).FirstOrDefault();
         var zone = _planner.TimeZone; var today = DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(DateTimeOffset.Now, zone).DateTime);
         Say(!saved.Enabled ? $"Saved '{saved.WorkflowName}' switched off."
@@ -622,10 +627,14 @@ public sealed class SchedulerWindow : Window
         }
         if (TurnOnBlocker() is { } blocker) throw new InvalidOperationException(blocker);
         var now = DateTimeOffset.Now;
+        // The conflict manager (0.21): a schedule that would clash with the schedules already on stays off.
+        var today = DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(now, _planner.TimeZone).DateTime);
+        if (ScheduleConflictManager.Check(draft, Others(draft.Id), today) is { Count: > 0 } clashes)
+            throw new InvalidOperationException(ScheduleConflictManager.Refusal(clashes));
         draft.Enabled = true; draft.PauseReason = null; draft.NeedsReview = false; draft.Unattended = true;
         // Times that passed while it was off are not run late: the runs that have not started are drawn again from now.
         // Runs already started today count toward today's total (the Server Worker reconciles its own copy the same way).
-        _planner.Reconcile(draft, now, date => ScheduleConflicts.Reserved(Others(draft.WorkflowId), date, _planner.TimeZone));
+        _planner.Reconcile(draft, now, date => ScheduleConflicts.Reserved(Others(draft.Id), date, _planner.TimeZone));
         if (!draft.Enabled) throw new InvalidOperationException(draft.PauseReason ?? "This schedule has no runs left. Edit it to choose new days.");
         _host.Save(draft);
         Say($"'{schedule.WorkflowName}' is on.", Good);
@@ -747,8 +756,8 @@ public sealed class SchedulerWindow : Window
             else if (workflows.FirstOrDefault(w => string.Equals(w.Id, item.Schedule.WorkflowId, StringComparison.OrdinalIgnoreCase)) is { } same) { target = same; how = "settings only; applies to your saved workflow"; }
             else if (workflows.Where(w => string.Equals(w.Name, name, StringComparison.CurrentCultureIgnoreCase)).ToArray() is { Length: 1 } byName) { target = byName[0]; how = "settings only; matched to your workflow with the same name"; }
             else { target = null; how = workflows.Count(w => string.Equals(w.Name, name, StringComparison.CurrentCultureIgnoreCase)) > 1 ? "skipped: several of your workflows have this name" : "skipped: this workflow is not on this computer and the file does not include it"; }
-            if (target != null && !targets.Add(target.Id)) { target = null; how = "skipped: another schedule in this file already applies to the same workflow"; }
-            if (target != null && existing.Any(s => string.Equals(s.WorkflowId, target.Id, StringComparison.OrdinalIgnoreCase))) how += "; replaces its current schedule";
+            // A workflow may have several schedules (0.21): an imported schedule is added beside the ones it already has.
+            if (target != null && (!targets.Add(target.Id) || existing.Any(s => string.Equals(s.WorkflowId, target.Id, StringComparison.OrdinalIgnoreCase)))) how += "; added beside its other schedules";
             entries.Add(new ImportEntry(item, target, $"{name}: {ScheduleText.Summary(item.Schedule)} ({how})"));
         }
         return entries;

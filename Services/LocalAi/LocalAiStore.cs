@@ -8,7 +8,7 @@ public sealed record LocalModelSpec(string Id, string Name, string Tier, string 
     int ContextLength, bool ClaimsVision, string Description);
 
 /// <summary>
-/// The models offered in Agents › Local AI. Sizes are approximate (the download shows the real size); capabilities are
+/// The models offered in Preferences › AI › Local AI. Sizes are approximate (the download shows the real size); capabilities are
 /// what the model publisher claims and stay "untested" until AutoWeaver's own tests verify them on this PC.
 /// Licences: Qwen2.5 0.5B/1.5B Instruct and SmolVLM are Apache-2.0 (checked from the model cards).
 /// </summary>

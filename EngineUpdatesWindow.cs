@@ -9,12 +9,12 @@ using AutoWeaver.Services;
 namespace AutoWeaver;
 
 /// <summary>
-/// Settings › Browser &amp; engine updates. One status line at the top says what is happening and offers the one
+/// Preferences › Browser &amp; engine updates. One status line at the top says what is happening and offers the one
 /// useful action (check now, or try a rejected version again); one card per component shows the installed and latest
 /// versions, why a newer version was not installed, and how to go back; then the settings and a short history.
 /// While an update runs the window follows its log live.
 /// </summary>
-public sealed class EngineUpdatesWindow : Window
+public sealed class EngineUpdatesWindow : HostableWindow
 {
     private static readonly Brush MutedBrush = (Brush)Application.Current.Resources["Muted"];
     private static readonly Brush Good = new SolidColorBrush(UiTheme.C("Success"));
@@ -35,7 +35,7 @@ public sealed class EngineUpdatesWindow : Window
         Title = "AutoWeaver · Browser & engine updates"; Width = 780; Height = 880; MinWidth = 600; WindowStartupLocation = WindowStartupLocation.CenterOwner;
         var outer = new StackPanel { Margin = new Thickness(24, 20, 24, 20) };
         Content = new ScrollViewer { Content = outer, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
-        outer.Children.Add(new TextBlock { Text = "Browser & engine updates", FontSize = 22, FontWeight = FontWeights.SemiBold });
+        outer.Children.Add(UiTheme.PageTitle("Browser & engine updates"));
         outer.Children.Add(Hint("Updates are downloaded over your normal internet connection, checked, tested in separate processes and only then switched on. A version that fails a test is not installed, and the one you have keeps working."));
         outer.Children.Add(_body);
         Fill();
@@ -170,10 +170,13 @@ public sealed class EngineUpdatesWindow : Window
         if (running) text.Children.Add(new ProgressBar { IsIndeterminate = true, Height = 3, Margin = new Thickness(0, 8, 0, 0), Foreground = Info, Background = Brushes.Transparent, BorderThickness = new Thickness(0) });
         grid.Children.Add(text);
         if (action != null) { action.VerticalAlignment = VerticalAlignment.Center; action.Margin = new Thickness(16, 0, 0, 0); Grid.SetColumn(action, 1); grid.Children.Add(action); }
-        var border = new Border { Child = grid, BorderBrush = accent, BorderThickness = new Thickness(3, 0, 0, 0), Padding = new Thickness(14, 12, 14, 12), Margin = new Thickness(0, 16, 0, 4), CornerRadius = new CornerRadius(4) };
+        var border = new Border { Child = grid, BorderBrush = StatusEdge(accent), BorderThickness = new Thickness(1), Padding = new Thickness(14, 12, 14, 12), Margin = new Thickness(0, 16, 0, 4), CornerRadius = new CornerRadius(6) };
         border.Background = UiTheme.TintFace(accent, 0x2A, 0x0E);
         return border;
     }
+
+    /// <summary>A status banner's outline: its status colour, softened, all the way round (never a side stripe).</summary>
+    private static Brush StatusEdge(Brush status) => status is SolidColorBrush solid ? new SolidColorBrush(solid.Color) { Opacity = 0.45 } : UiTheme.Line;
 
     /// <summary>Shown whenever the installed Edge is chosen for background runs.</summary>
     private UIElement EdgeWarning()
@@ -186,7 +189,7 @@ public sealed class EngineUpdatesWindow : Window
         grid.Children.Add(text);
         var use = Button("Use the private browser", () => { var x = EngineStore.Load(); x.BackgroundBrowser = "private"; EngineStore.Save(x); Fill(); }, primary: true);
         use.VerticalAlignment = VerticalAlignment.Center; use.Margin = new Thickness(16, 0, 0, 0); Grid.SetColumn(use, 1); grid.Children.Add(use);
-        return new Border { Child = grid, BorderBrush = Warn, BorderThickness = new Thickness(3, 0, 0, 0), Padding = new Thickness(14, 12, 14, 12), Margin = new Thickness(0, 16, 0, 0), CornerRadius = new CornerRadius(4), Background = UiTheme.TintFace(Warn, 0x2A, 0x0E) };
+        return new Border { Child = grid, BorderBrush = StatusEdge(Warn), BorderThickness = new Thickness(1), Padding = new Thickness(14, 12, 14, 12), Margin = new Thickness(0, 16, 0, 0), CornerRadius = new CornerRadius(6), Background = UiTheme.TintFace(Warn, 0x2A, 0x0E) };
     }
 
     private UIElement Card(Part p, bool running)
@@ -222,7 +225,7 @@ public sealed class EngineUpdatesWindow : Window
             buttons.Children.Add(Button($"Go back to {previous.Version}", () =>
             {
                 var ok = EngineStore.Rollback(p.Key, "Restored by the user.");
-                UiDialog.Show(this, ok ? $"{p.Name} {previous.Version} is active again for new runs." : "It could not be restored (an update may be running). Try again in a moment.", Title);
+                UiDialog.Show(DialogOwner, ok ? $"{p.Name} {previous.Version} is active again for new runs." : "It could not be restored (an update may be running). Try again in a moment.", Title);
                 Fill();
             }, enabled: !running));
         if (buttons.Children.Count > 0) stack.Children.Add(buttons);
@@ -248,7 +251,7 @@ public sealed class EngineUpdatesWindow : Window
             radio.SetResourceReference(ForegroundProperty, "Text");
             radio.Checked += (_, _) =>
             {
-                if (value == "edge" && UiDialog.Show(this, "The installed Microsoft Edge is NOT network-isolated: its own services connect to Microsoft outside the VPN, and it cannot be firewalled without affecting your own Edge. Use it anyway for background runs?", Title, MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes)
+                if (value == "edge" && UiDialog.Show(DialogOwner, "The installed Microsoft Edge is NOT network-isolated: its own services connect to Microsoft outside the VPN, and it cannot be firewalled without affecting your own Edge. Use it anyway for background runs?", Title, MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes)
                 { Fill(); return; }
                 var x = EngineStore.Load(); x.BackgroundBrowser = value; EngineStore.Save(x);
                 Fill();

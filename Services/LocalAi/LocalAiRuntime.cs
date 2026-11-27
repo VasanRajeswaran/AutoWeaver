@@ -153,7 +153,7 @@ public sealed class LocalAiRuntime : IDisposable
     private async Task StartServerAsync(string modelId, int stops, CancellationToken ct)
     {
         var manifest = LocalAiStore.Load();
-        var cpuExe = LocalAiStore.ServerExecutable(manifest) ?? throw new InvalidOperationException("The Local AI runtime is not installed. Install it in Agents › Local AI.");
+        var cpuExe = LocalAiStore.ServerExecutable(manifest) ?? throw new InvalidOperationException("The Local AI runtime is not installed. Install it in Preferences › AI › Local AI.");
         var model = manifest.Models.FirstOrDefault(m => m.Id == modelId) ?? throw new InvalidOperationException($"The local model '{modelId}' is not installed.");
         var modelPath = Path.Combine(LocalAiStore.ModelsFolder, model.File);
         if (!File.Exists(modelPath)) throw new InvalidOperationException($"The file of '{model.Name}' is missing. Remove the model and install it again.");

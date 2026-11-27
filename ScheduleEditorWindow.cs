@@ -192,7 +192,7 @@ public sealed partial class ScheduleEditorWindow : Window
 
         var panel = new StackPanel { Margin = new Thickness(26, 20, 26, 12) };
         panel.Children.Add(new TextBlock { Text = existing == null ? "New schedule" : "Edit schedule", FontSize = 22, FontWeight = FontWeights.SemiBold });
-        panel.Children.Add(new TextBlock { Text = "Choose the workflow, then give each day its own plan. Runs of different workflows are kept apart automatically.", Foreground = MutedBrush, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 4, 0, 0) });
+        panel.Children.Add(new TextBlock { Text = "Choose the workflow, then give each day its own plan. A workflow can have several schedules; runs of every schedule are kept apart automatically.", Foreground = MutedBrush, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 4, 0, 0) });
 
         panel.Children.Add(Section("1", "Workflow"));
         _workflow.ItemsSource = workflows;
@@ -240,7 +240,7 @@ public sealed partial class ScheduleEditorWindow : Window
         _onceRow.Changed += QueueRefresh;
         _oncePanel.Children.Add(Boxed(_onceRow.Root, new Thickness(12, 8, 10, 8)));
         panel.Children.Add(_weekPanel); panel.Children.Add(_oncePanel);
-        panel.Children.Add(Hint("Random times: the number of runs is drawn afresh each day from your range, and the times are spread across the window. Fixed times: one run at each listed time; a run that cannot start within 30 minutes of its time is marked missed."));
+        panel.Children.Add(Hint("Random times: the number of runs is drawn afresh each day from your range, and the times are spread across the window. Fixed times: one run at each listed time; a run that cannot start within 30 minutes of its time is marked missed, unless it is waiting for a longer run to finish, in which case it starts straight after that run."));
 
         panel.Children.Add(Section("3", "Spacing and retries"));
         var spacing = new Grid();
@@ -329,7 +329,7 @@ public sealed partial class ScheduleEditorWindow : Window
         var row = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 20, 0, 9) };
         row.Children.Add(new Border
         {
-            Width = 20, Height = 20, CornerRadius = new CornerRadius(10), Background = (Brush)Application.Current.Resources["Accent"], Margin = new Thickness(0, 0, 9, 0),
+            Width = 20, Height = 20, CornerRadius = new CornerRadius(4), Background = (Brush)Application.Current.Resources["Raised"], Margin = new Thickness(0, 0, 9, 0),
             Child = new TextBlock { Text = number, FontSize = 11, FontWeight = FontWeights.SemiBold, Foreground = Brushes.White, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center }
         });
         row.Children.Add(new TextBlock { Text = title, FontSize = 15, FontWeight = FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center });
@@ -471,7 +471,11 @@ public sealed partial class ScheduleEditorWindow : Window
     private static string SettingsKey(WorkflowSchedule schedule) => SchedulePlanKey.Of(schedule);
 
     private Func<DateOnly, IReadOnlyList<BusyRange>> Reserved(WorkflowSchedule draft) =>
-        date => ScheduleConflicts.Reserved(_others.Where(other => other.WorkflowId != draft.WorkflowId), date, _planner.TimeZone);
+        date => ScheduleConflicts.Reserved(_others.Where(other => other.Id != draft.Id), date, _planner.TimeZone);
+
+    /// <summary>The conflict manager's verdict (0.21): why this schedule cannot be on alongside the schedules already on.</summary>
+    private IReadOnlyList<string> Clashes(WorkflowSchedule draft, DateOnly today) =>
+        ScheduleConflictManager.Check(draft, _others.Where(other => other.Id != draft.Id), today);
 
     private void RefreshPreview()
     {
@@ -486,12 +490,13 @@ public sealed partial class ScheduleEditorWindow : Window
             draft.Enabled = true; draft.PlanDate = null; draft.PlanStartsAt = draft.PlanEndsAt = null; draft.Slots = new(); draft.History = new();
         }
         catch (InvalidDataException ex) { problem = ex.Message; }
-        var shown = draft == null ? others : others.Where(other => other.WorkflowId != draft.WorkflowId).Append(draft).ToList();
-        var order = shown.OrderBy(schedule => schedule.WorkflowName, StringComparer.CurrentCultureIgnoreCase).Select(schedule => schedule.WorkflowId).ToList();
-        _timeline.Show(ScheduleForecast.Build(shown, today, 7, zone), order, today, 7, zone, now, draft?.WorkflowId);
+        var shown = draft == null ? others : others.Where(other => other.Id != draft.Id).Append(draft).ToList();
+        var order = shown.OrderBy(schedule => schedule.WorkflowName, StringComparer.CurrentCultureIgnoreCase).Select(schedule => schedule.Id).ToList();
+        _timeline.Show(ScheduleForecast.Build(shown, today, 7, zone), order, today, 7, zone, now, draft?.Id);
         _legend.Children.Clear();
         foreach (var schedule in shown.OrderBy(schedule => schedule.WorkflowName, StringComparer.CurrentCultureIgnoreCase))
-            _legend.Children.Add(LegendItem(schedule.WorkflowName, WeekTimeline.ColorFor(order, schedule.WorkflowId), draft == null || schedule.WorkflowId == draft.WorkflowId));
+            _legend.Children.Add(LegendItem(ReferenceEquals(schedule, draft) && others.Any(other => other.WorkflowId == schedule.WorkflowId) ? schedule.WorkflowName + " · this schedule" : ScheduleText.Name(schedule, shown),
+                WeekTimeline.ColorFor(order, schedule.Id), draft == null || schedule.Id == draft.Id));
         if (draft == null) { _summary.Text = problem; _summary.Foreground = Problem; _notes.Text = ""; return; }
         _summary.Foreground = (Brush)Application.Current.Resources["Text"];
         _summary.Text = ScheduleText.Summary(draft);
@@ -504,14 +509,16 @@ public sealed partial class ScheduleEditorWindow : Window
             if (rule.RunsMax > fits)
                 notes.Add($"{(draft.Recurrence == "date" ? "That day" : ScheduleText.Short(rule.Day))}: only about {fits} runs fit between {rule.StartTime} and {rule.EndTime} at {gapMinutes}-minute spacing. Higher numbers are trimmed on the day.");
         }
-        notes.AddRange(ScheduleConflicts.FixedCollisions(draft, others, today));
+        // The conflict manager (0.21): a clash with a schedule that is on keeps this one from being turned on.
+        var clashes = Clashes(draft, today);
+        if (clashes.Count > 0) notes.Add("Clashes, so it cannot be turned on:\n• " + string.Join("\n• ", clashes));
         var warnings = notes.Count;
-        if (others.Count(other => other.WorkflowId != draft.WorkflowId) > 0 && notes.Count == 0)
-            notes.Add("Random run times are generated around the other workflows shown above, so they do not coincide.");
+        if (others.Any(other => other.Id != draft.Id) && notes.Count == 0)
+            notes.Add("No clashes with the other schedules. Random run times are drawn around them each day, and a run that takes longer than planned makes the next one wait and start straight after it.");
         if (TodayNote(_existing, draft, today) is { } todayNote) notes.Add(todayNote);
         if (_existing is { Enabled: false, NeedsReview: true } paused)
             notes.Add($"Paused for review: {paused.PauseReason} Saving with \"Turn this schedule on\" ticked clears this and plans the rest of today from these settings.");
-        _notes.Foreground = warnings == 0 ? Good : Warning;
+        _notes.Foreground = clashes.Count > 0 ? Problem : warnings == 0 ? Good : Warning;
         _notes.Text = string.Join("\n", notes);
     }
 
@@ -560,6 +567,9 @@ public sealed partial class ScheduleEditorWindow : Window
             draft.NeedsReview = false; ScheduleStore.Validate(draft); return draft;
         }
         draft.PauseReason = null; draft.NeedsReview = false;
+        // The conflict manager (0.21): it cannot be on while it clashes with a schedule that is on.
+        if (Clashes(draft, DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(now, _planner.TimeZone).DateTime)) is { Count: > 0 } clashes)
+            throw new InvalidDataException(ScheduleConflictManager.Refusal(clashes) + " Or untick \"Turn this schedule on\" to save it switched off.");
         // Changed settings apply straight away, and so does turning the schedule back on (times that slipped into the past
         // while it was off are not run late). Today is reconciled, not started again: runs already started today count
         // toward today's total, and only the runs that have not started are drawn again from now. The Server Worker does

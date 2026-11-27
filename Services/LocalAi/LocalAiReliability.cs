@@ -84,7 +84,7 @@ public static class LocalAiReliability
         var model = LocalAiStore.Load().Models.FirstOrDefault(m => m.Id == modelId);
         if (model == null) return $"the local model '{modelId}' is not installed.";
         if (!model.Measurements.TryGetValue(MeasurementKey, out var measured) || measured.Split('/') is not [var c, var t] || !int.TryParse(c, out var correct) || !int.TryParse(t, out var total))
-            return $"'{model.Name}' has not had its reliability trial on this PC. Run Agents › Local AI › Run Local AI Test; AI Recovery needs at least {Required} correct choices in {Trials}.";
+            return $"'{model.Name}' has not had its reliability trial on this PC. Run Preferences › AI › Local AI › Run Local AI Test; AI Recovery needs at least {Required} correct choices in {Trials}.";
         if (correct < Required || total < Trials)
             return $"'{model.Name}' chose the right page element in {correct} of {total} trials; AI Recovery acts on the page and needs at least {Required} of {Trials}. Answering quickly is not enough. Choose a larger model.";
         return null;
