@@ -4,6 +4,7 @@ using System.Net.Http.Headers;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 
 namespace AutoWeaver.Services;
 
@@ -13,9 +14,13 @@ namespace AutoWeaver.Services;
 /// <see cref="PublishSchedules"/> shares the upcoming week of scheduled runs with the jobs website.
 /// <see cref="RouteThroughVpn"/> (the default) sends all of it only through a verified VPN tunnel (see ReportRoute);
 /// turning it off is an explicit choice to use the normal connection.
+/// <see cref="ControlOverNormalConnection"/> (on by default): while no verified tunnel is up (between runs), the
+/// force-run requests (force_claim, force_hold, force_complete) and the schedule snapshot may use the normal connection,
+/// so the website can start a run and its Scheduled runs panel stays current. Run reports, previews and logs still
+/// follow <see cref="RouteThroughVpn"/>.
 /// </summary>
 public sealed record JobReportSettings(bool Enabled = false, string Endpoint = "https://shelflogic.org/saturn/jobs/api.php", string ProtectedKey = "",
-    string Screenshots = JobReportSettings.AllRuns, bool PublishSchedules = true, bool RouteThroughVpn = true)
+    string Screenshots = JobReportSettings.AllRuns, bool PublishSchedules = true, bool RouteThroughVpn = true, bool ControlOverNormalConnection = true)
 {
     public const string AllRuns = "all", ScheduledRuns = "scheduled", NoRuns = "none";
     /// <summary>Whether the run this was handed out for sends screenshots (decided by <see cref="JobReporting.Begin"/>; never saved).</summary>
@@ -48,6 +53,12 @@ public sealed record JobRunMetadata
     public string RunLog { get; init; } = "";
     /// <summary>Why the run failed, when it did.</summary>
     public string? Error { get; init; }
+    /// <summary>Force runs only: the website's request this run answers (details.force_request_id).</summary>
+    public string? ForceRequestId { get; init; }
+    /// <summary>Force runs only: the attempt number (details.attempt).</summary>
+    public int? Attempt { get; init; }
+    /// <summary>Force runs only: how long the run usually takes (expected_seconds on start), so the website can tell a slow run from a stuck one.</summary>
+    public int? ExpectedSeconds { get; init; }
 }
 
 /// <summary>One step of a reported run. Number is the step's position in the workflow's step list.</summary>
@@ -88,7 +99,8 @@ public static class JobReporting
         ? JsonSerializer.Deserialize<JobReportSettings>(File.ReadAllText(Path.Combine(Root, "settings.json"))) ?? new() : new();
     public static string Key(JobReportSettings settings) => settings.ProtectedKey.Length == 0 ? "" : Encoding.UTF8.GetString(
         ProtectedData.Unprotect(Convert.FromBase64String(settings.ProtectedKey), Entropy, DataProtectionScope.CurrentUser));
-    public static void Save(bool enabled, string endpoint, string key, string screenshots = JobReportSettings.AllRuns, bool publishSchedules = true, bool routeThroughVpn = true)
+    public static void Save(bool enabled, string endpoint, string key, string screenshots = JobReportSettings.AllRuns, bool publishSchedules = true, bool routeThroughVpn = true,
+        bool controlOverNormalConnection = true)
     {
         if (screenshots is not (JobReportSettings.AllRuns or JobReportSettings.ScheduledRuns or JobReportSettings.NoRuns)) throw new InvalidDataException("Choose which runs send screenshots.");
         ValidateEndpoint(endpoint);
@@ -96,7 +108,7 @@ public static class JobReporting
         if (key.Length > 512 || key.Any(c => c < 33 || c > 126)) throw new InvalidDataException("The API key contains invalid characters.");
         var protectedKey = key.Length == 0 ? "" : Convert.ToBase64String(ProtectedData.Protect(Encoding.UTF8.GetBytes(key), Entropy, DataProtectionScope.CurrentUser));
         Directory.CreateDirectory(Root);
-        AtomicWrite(Path.Combine(Root, "settings.json"), JsonSerializer.SerializeToUtf8Bytes(new JobReportSettings(enabled, endpoint, protectedKey, screenshots, publishSchedules, routeThroughVpn)));
+        AtomicWrite(Path.Combine(Root, "settings.json"), JsonSerializer.SerializeToUtf8Bytes(new JobReportSettings(enabled, endpoint, protectedKey, screenshots, publishSchedules, routeThroughVpn, controlOverNormalConnection)));
     }
     public static void ValidateEndpoint(string endpoint)
     {
@@ -122,19 +134,22 @@ public static class JobReporting
         }
         catch { LastStatus = "Reporting settings could not be read. Review Settings > Jobs server."; return null; }
     }
-    /// <summary>"all" sends for every run, "scheduled" only for scheduled runs, "none" never.</summary>
+    /// <summary>"all" sends for every run, "scheduled" only for scheduled runs (a force run from the website counts as one), "none" never.</summary>
     public static bool SendsScreenshots(string? policy, string? runMode) => policy switch
     {
         JobReportSettings.NoRuns => false,
-        JobReportSettings.ScheduledRuns => runMode?.StartsWith("scheduled", StringComparison.OrdinalIgnoreCase) == true,
+        JobReportSettings.ScheduledRuns => runMode?.StartsWith("scheduled", StringComparison.OrdinalIgnoreCase) == true || runMode == ForceRunMode,
         _ => true,
     };
     private static string ScreenshotsFlag(JobReportSettings settings) => settings.ScreenshotsForThisRun ? "on" : "off";
     public static bool Suppressed { get; set; }
-    public static async Task<string?> StartAsync(JobReportSettings? settings, string name, int iteration, DateTimeOffset started, JobRunMetadata? metadata = null)
+    /// <summary>The run mode of a force run from the website (details.run_mode).</summary>
+    public const string ForceRunMode = "force";
+    /// <param name="id">The job ID to report under (a force run uses the website's run_job_id); a new one otherwise.</param>
+    public static async Task<string?> StartAsync(JobReportSettings? settings, string name, int iteration, DateTimeOffset started, JobRunMetadata? metadata = null, string? id = null)
     {
         if (settings == null) return null;
-        var id = Guid.NewGuid().ToString("N");
+        id ??= Guid.NewGuid().ToString("N");
         try
         {
             var report = new JobReport(id, name, iteration, started, started, "running", settings.Endpoint, [], "", metadata, "start",
@@ -146,6 +161,28 @@ public static class JobReporting
         catch { LastStatus = "The running-job report could not be queued."; }
         return id;
     }
+    /// <summary>
+    /// Fills in a start report that is still waiting in the queue (it waits for the verified tunnel, since reports never
+    /// use the normal connection), so it goes out with the run's VPN and identity instead of empty fields. False when it
+    /// was already sent (then the finish report carries them) or could not be read.
+    /// </summary>
+    public static bool UpdatePendingStart(string? id, Func<JobRunMetadata?, JobRunMetadata> update)
+    {
+        if (id == null || Suppressed) return false;
+        var path = Path.Combine(Root, id + "-start.pending");
+        try
+        {
+            if (!File.Exists(path)) return false;
+            // The same lease FlushAsync takes, so an upload in progress and this rewrite never overlap.
+            using var lease = new FileStream(path + ".lock", FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None, 1, FileOptions.DeleteOnClose);
+            if (!File.Exists(path)) return false;
+            var report = JsonSerializer.Deserialize<JobReport>(ProtectedData.Unprotect(File.ReadAllBytes(path), Entropy, DataProtectionScope.CurrentUser))!;
+            AtomicWrite(path, ProtectedData.Protect(JsonSerializer.SerializeToUtf8Bytes(report with { Metadata = update(report.Metadata) }), Entropy, DataProtectionScope.CurrentUser));
+            return true;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or CryptographicException or JsonException or NullReferenceException) { return false; }
+    }
+
     public static async Task CompleteAsync(JobReportSettings? settings, string name, int iteration, DateTimeOffset started, string status,
         Func<Task<byte[]>> capture, Action<string>? log = null, JobRunMetadata? metadata = null, string? runId = null)
     {
@@ -190,16 +227,67 @@ public static class JobReporting
         catch { LastStatus = "Step evidence could not be saved for upload."; }
     }
 
+    /// <param name="step">Force runs: the current step, sent with each preview (previews then go every 5 s instead of 3 s).</param>
     public static LiveJobScreenshots? StartLive(JobReportSettings? settings, string? id, string name,
-        DateTimeOffset started, Func<Task<byte[]>> capture, CancellationToken runToken) =>
-        settings == null || id == null || !settings.ScreenshotsForThisRun ? null : new(settings, id, name, started, capture, runToken);
+        DateTimeOffset started, Func<Task<byte[]>> capture, CancellationToken runToken, Func<string?>? step = null) =>
+        settings == null || id == null || !settings.ScreenshotsForThisRun ? null : new(settings, id, name, started, capture, runToken, step);
 
-    /// <param name="wait">Wait (up to 20 s) for an upload already in progress instead of leaving it to that upload:
-    /// used before a run's tunnel closes, so the last report goes out through it.</param>
-    public static async Task FlushAsync(bool wait = false)
+    /// <summary>Start reports first, then finish reports, then step evidence. A finish report is any report that is not a
+    /// start or a step: its file is named after the job ID (32 hex for ordinary runs, fr_… for force runs).</summary>
+    internal static int UploadPriority(string path)
+    {
+        var name = Path.GetFileName(path);
+        return name.EndsWith("-start.pending", StringComparison.Ordinal) ? 0 : name.Contains("-step-", StringComparison.Ordinal) ? 2 : 1;
+    }
+
+    /// <summary>
+    /// A keep-alive beat for a running force run (action=log): only job_id and the current step, never a message, so
+    /// the run's timeline gains a line only when the step changes. Disposable like a preview: sent straight away under
+    /// the run's routing rule, never queued. True when the server accepted it.
+    /// </summary>
+    public static async Task<bool> SendLogAsync(JobReportSettings settings, string jobId, string step, CancellationToken token)
+    {
+        if (Suppressed) return false;
+        try
+        {
+            ValidateEndpoint(settings.Endpoint);
+            using var http = ReportRoute.CreateClient(settings.Endpoint, settings.RouteThroughVpn, TimeSpan.FromSeconds(10), out _);
+            if (http == null) return false;
+            using var form = new MultipartFormDataContent();
+            form.Add(new StringContent(JsonSerializer.Serialize(new { job_id = jobId, step })), "data");
+            using var request = new HttpRequestMessage(HttpMethod.Post, settings.Endpoint + "?action=log") { Content = form };
+            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", Key(settings));
+            using var response = await http.SendAsync(request, token);
+            ServerCallLog.Write("log", jobId, (int)response.StatusCode, step);
+            return response.IsSuccessStatusCode;
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
+        catch (Exception) { return false; }
+    }
+
+    /// <summary>Hold the existing route long enough to confirm durable completion reports. Never opens a direct route.</summary>
+    public static async Task DrainBeforeDisconnectAsync()
     {
         if (Suppressed) return;
-        if (!await UploadGate.WaitAsync(wait ? TimeSpan.FromSeconds(20) : TimeSpan.Zero)) return;
+        try { if (!Load().Enabled) return; } catch { return; }
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        try
+        {
+            while (!deadline.IsCancellationRequested)
+            {
+                await FlushAsync(wait: true, deadline.Token);
+                if (!Directory.Exists(Root) || !Directory.GetFiles(Root, "*.pending").Any(p => UploadPriority(p) == 1)) return;
+                await Task.Delay(2000, deadline.Token);
+            }
+        }
+        catch (OperationCanceledException) { LastStatus = "Completion report is safely queued; upload was not confirmed before the route closed."; }
+        catch { LastStatus = "Completion report remains queued for retry."; }
+    }
+
+    public static async Task FlushAsync(bool wait = false, CancellationToken token = default)
+    {
+        if (Suppressed) return;
+        if (!await UploadGate.WaitAsync(wait ? TimeSpan.FromSeconds(20) : TimeSpan.Zero, token)) return;
         var uploaded = false;
         try
         {
@@ -213,10 +301,11 @@ public static class JobReporting
             if (Directory.GetFiles(Root, "*.pending").Length == 0) return;
             using var http = ReportRoute.CreateClient(settings.Endpoint, settings.RouteThroughVpn, TimeSpan.FromSeconds(30), out var noRoute);
             if (http == null) { LastStatus = "Reports are queued. " + noRoute; return; }
-            foreach (var path in Directory.GetFiles(Root, "*.pending").OrderBy(File.GetCreationTimeUtc))
+            foreach (var path in Directory.GetFiles(Root, "*.pending").OrderBy(UploadPriority).ThenBy(File.GetCreationTimeUtc))
             {
                 try
                 {
+                    token.ThrowIfCancellationRequested();
                     // The lock file removes itself when released, so no .lock files are left behind.
                     using var lease = new FileStream(path + ".lock", FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None, 1, FileOptions.DeleteOnClose);
                     if (!File.Exists(path)) continue;
@@ -224,7 +313,7 @@ public static class JobReporting
                     if (report.Endpoint != settings.Endpoint) { LastStatus = "A queued report belongs to a different endpoint; it was not sent."; continue; }
                     using var form = new MultipartFormDataContent();
                     var steps = report.Metadata?.Steps ?? [];
-                    form.Add(new StringContent(JsonSerializer.Serialize(new { job_id = report.Id, name = report.Name, started_at = report.Started.ToString("O"),
+                    var data = JsonSerializer.SerializeToNode(new { job_id = report.Id, name = report.Name, started_at = report.Started.ToString("O"),
                         capture = report.Capture == null ? null : new { id = report.Capture.Id, number = report.Capture.Number, label = report.Capture.Label, kind = report.Capture.Kind, phase = report.Capture.Phase, at = report.Capture.At.ToString("O") },
                         finished_at = report.Action != "finish" ? null : report.Finished.ToString("O"), status = report.Status, ip = report.Metadata?.PublicIp, user_agent = report.Metadata?.UserAgent,
                         run_log = string.IsNullOrEmpty(report.Metadata?.RunLog) ? null : report.Metadata.RunLog,
@@ -237,14 +326,23 @@ public static class JobReporting
                             vpn_country = report.Metadata?.Country, vpn_city = report.Metadata?.City, run_mode = report.Metadata?.RunMode,
                             app_version = report.Metadata?.AppVersion, browser_version = report.Metadata?.BrowserVersion, completed_steps = report.Metadata?.CompletedSteps,
                             failed_step = report.Metadata?.FailedStep, failed_action = report.Metadata?.FailedAction,
-                            duration_seconds = Math.Max(0, (report.Finished - report.Started).TotalSeconds) } })), "data");
+                            duration_seconds = Math.Max(0, (report.Finished - report.Started).TotalSeconds) } })!;
+                    // A force run also says which website request it answers; ordinary reports are sent exactly as before.
+                    if (report.Metadata?.ForceRequestId is { } forceRequest)
+                    {
+                        var details = data["details"]!.AsObject();
+                        details["force_request_id"] = forceRequest; details["attempt"] = report.Metadata.Attempt ?? 1;
+                        if (report.Action == "start") { data["step"] = "Starting"; if (report.Metadata.ExpectedSeconds is { } expected) data["expected_seconds"] = expected; }
+                    }
+                    form.Add(new StringContent(data.ToJsonString()), "data");
                     if (report.Screenshot.Length > 0) { var img = new ByteArrayContent(report.Screenshot); img.Headers.ContentType = new("image/png"); form.Add(img, "screenshot", "browser.png"); }
                     using var request = new HttpRequestMessage(HttpMethod.Post, settings.Endpoint + "?action=" + (report.Action is "start" or "checkpoint" ? report.Action : "finish")) { Content = form };
                     request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", key);
-                    using var response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead);
+                    using var response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, token);
+                    ServerCallLog.Write(report.Action is "start" or "checkpoint" ? report.Action : "finish", report.Id, (int)response.StatusCode);
                     if (!response.IsSuccessStatusCode) { LastStatus = $"Report upload returned HTTP {(int)response.StatusCode}; report remains queued."; break; }
-                    await response.Content.LoadIntoBufferAsync(65536);
-                    using var ack = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+                    await response.Content.LoadIntoBufferAsync(65536, token);
+                    using var ack = JsonDocument.Parse(await response.Content.ReadAsStringAsync(token));
                     var root = ack.RootElement;
                     if (!root.TryGetProperty("ok", out var ok) || ok.ValueKind != JsonValueKind.True
                         || !root.TryGetProperty("job_id", out var id) || id.GetString() != report.Id
@@ -252,10 +350,12 @@ public static class JobReporting
                         throw new InvalidDataException("Incomplete acknowledgement.");
                     File.Delete(path); uploaded = true; LastStatus = "Report uploaded successfully at " + DateTimeOffset.Now.ToString("HH:mm:ss") + ".";
                 }
+                catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
                 catch (IOException) { LastStatus = "Report is busy or unavailable; it remains queued."; }
                 catch { LastStatus = "Upload could not be confirmed; report remains queued for retry."; break; }
             }
         }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
         catch { LastStatus = "Reporting could not start. Review the endpoint and API key."; }
         finally
         {
@@ -271,12 +371,12 @@ public sealed class LiveJobScreenshots : IAsyncDisposable
     private readonly CancellationTokenSource _stop;
     private readonly Task _loop;
     public LiveJobScreenshots(JobReportSettings settings, string id, string name, DateTimeOffset started,
-        Func<Task<byte[]>> capture, CancellationToken runToken)
+        Func<Task<byte[]>> capture, CancellationToken runToken, Func<string?>? step = null)
     {
         _stop = CancellationTokenSource.CreateLinkedTokenSource(runToken);
-        _loop = RunAsync(settings, id, name, started, capture);
+        _loop = RunAsync(settings, id, name, started, capture, step);
     }
-    private async Task RunAsync(JobReportSettings settings, string id, string name, DateTimeOffset started, Func<Task<byte[]>> capture)
+    private async Task RunAsync(JobReportSettings settings, string id, string name, DateTimeOffset started, Func<Task<byte[]>> capture, Func<string?>? step)
     {
         try
         {
@@ -285,7 +385,7 @@ public sealed class LiveJobScreenshots : IAsyncDisposable
             HttpClient? http = null;
             try
             {
-            using var timer = new PeriodicTimer(TimeSpan.FromSeconds(3));
+            using var timer = new PeriodicTimer(TimeSpan.FromSeconds(step == null ? 3 : 5));
             while (await timer.WaitForNextTickAsync(_stop.Token))
             {
                 try
@@ -294,7 +394,8 @@ public sealed class LiveJobScreenshots : IAsyncDisposable
                     var png = await capture().WaitAsync(_stop.Token);
                     if (png.Length == 0 || png.Length > 20 * 1024 * 1024) continue;
                     using var form = new MultipartFormDataContent();
-                    form.Add(new StringContent(JsonSerializer.Serialize(new { job_id = id, name, started_at = started.ToString("O") })), "data");
+                    form.Add(new StringContent(step == null ? JsonSerializer.Serialize(new { job_id = id, name, started_at = started.ToString("O") })
+                        : JsonSerializer.Serialize(new { job_id = id, name, started_at = started.ToString("O"), step = step() ?? "Running" })), "data");
                     var image = new ByteArrayContent(png); image.Headers.ContentType = new("image/png");
                     form.Add(image, "screenshot", "live.png");
                     using var request = new HttpRequestMessage(HttpMethod.Post, settings.Endpoint + "?action=snapshot") { Content = form };
@@ -303,6 +404,7 @@ public sealed class LiveJobScreenshots : IAsyncDisposable
                     http ??= ReportRoute.CreateClient(settings.Endpoint, settings.RouteThroughVpn, TimeSpan.FromSeconds(5), out _);
                     if (http == null) continue;
                     using var response = await http.SendAsync(request, _stop.Token);
+                    ServerCallLog.Write("snapshot", id, (int)response.StatusCode, step?.Invoke());
                     if (response.StatusCode == System.Net.HttpStatusCode.Conflict) break; // terminal job
                 }
                 catch (OperationCanceledException) when (_stop.IsCancellationRequested) { break; }

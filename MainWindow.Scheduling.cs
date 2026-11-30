@@ -21,6 +21,7 @@ public partial class MainWindow
     private void InitializeScheduling()
     {
         _scheduleTimer.Tick += async (_, _) => await ScheduleTickAsync();
+        InitializeControlTimer();   // the schedule resend and force runs keep their own timer (MainWindow.ForceRuns.cs)
         Closed += (_, _) =>
         {
             _scheduleTimer.Stop();
@@ -37,6 +38,7 @@ public partial class MainWindow
         InitializeUnattendedSchedules(); RefreshUnattendedSchedules();
         SystemEvents.SessionSwitch += ScheduleSessionSwitch; _schedulingStarted = true;
         _scheduleTimer.Start(); UpdateScheduleStatus();
+        StartControlTimer();
     }
     private void ScheduleSessionSwitch(object sender, SessionSwitchEventArgs e)
     {
@@ -51,11 +53,12 @@ public partial class MainWindow
             UpdateRunFocus();
         });
     }
-    private DateTimeOffset _lastSchedulePublish;
+    private DateTimeOffset _lastSchedulePublish, _scheduleRetryAfter;
 
     /// <summary>
     /// Keeps AW Jobs' week ahead current from the studio, every 5 seconds, but only while the server worker is
     /// not running: when it is, the worker publishes (it owns the run states), so the page never flips between two copies.
+    /// Called from the control timer (MainWindow.ForceRuns.cs), so it goes on during runs and between them alike.
     /// </summary>
     private void PublishSchedulesIfIdle(DateTimeOffset now)
     {
@@ -73,7 +76,7 @@ public partial class MainWindow
 
     private async Task ScheduleTickAsync()
     {
-        if (_scheduleTicking || !_ready || RunSelfTestOnLoad) return;
+        if (_scheduleTicking || !_ready || RunSelfTestOnLoad || DateTimeOffset.Now < _scheduleRetryAfter) return;
         _scheduleTicking = true;
         try
         {
@@ -84,7 +87,6 @@ public partial class MainWindow
                 changed |= _scheduler.EnsurePlan(schedule, now, date => ScheduleConflicts.Reserved(_schedules.Where(other => !ReferenceEquals(other, schedule)), date, _scheduler.TimeZone));
             if (changed) _scheduleStore.Save(_schedules);
             UpdateScheduleStatus();
-            PublishSchedulesIfIdle(now);
             if (ScheduledRunsDeferred || _running || _debugSession || _engine.IsRecording || _inspecting || _sessionLocked || _sessionUnavailable || !IsEnabled) return;
             if (MouseMode == MouseModes.RealOnly && _schedules.Any(s => s.Enabled && !s.Unattended && s.Slots.Any(slot => slot.Status == ScheduledRunStatus.Pending && slot.DueAt <= now)))
             {
@@ -117,10 +119,9 @@ public partial class MainWindow
         }
         catch (Exception ex)
         {
-            _scheduleTimer.Stop();
-            foreach (var schedule in _schedules) schedule.Enabled = false;
-            Log("Scheduling stopped: " + ex.Message); UpdateScheduleStatus();
-            _ = WhatsAppAlerts.NotifyAsync("Scheduler stopped", ex, Log);
+            _scheduleRetryAfter = DateTimeOffset.Now.AddSeconds(30);
+            Log("Scheduler could not continue; retrying in 30 seconds: " + ex.Message); UpdateScheduleStatus();
+            _ = WhatsAppAlerts.NotifyAsync("Scheduler error; retry pending", ex, Log);
         }
         finally { _scheduleTicking = false; }
     }
@@ -146,6 +147,7 @@ public partial class MainWindow
                 ?? throw new InvalidOperationException("The scheduled workflow is missing or cannot be loaded.");
             WorkflowStore.Validate(workflow);
             options = ScheduledOptions(workflow);
+            options.TargetRuntimeSeconds = ScheduleRuntime.TargetSeconds(schedule, run.DueAt);
             SetWorkflow(workflow);
             // A due schedule starts the Studio browser; it is held until the run ends.
             using var lease = await StudioLeaseAsync("scheduled run");
@@ -184,15 +186,15 @@ public partial class MainWindow
             // Failure details remain in the run log; API response values are redacted by the engine.
             var websiteChanged = RepairPlanner.IsFlagged(ex.Message);
             _scheduler.Complete(schedule, run.Id, ScheduledRunStatus.Failed, DateTimeOffset.Now, websiteChanged ? RepairPlanner.WebsiteChangedMessage : "Run failed; review the run log.");
-            _scheduler.Pause(schedule, websiteChanged ? RepairPlanner.WebsiteChangedMessage + " Repair the workflow here, then turn the schedule back on."
-                : "Run failed; review the run log before enabling again.", DateTimeOffset.Now);
+            // An ordinary failure ends this slot only; later scheduled slots remain enabled.
             Log("Scheduled run failed: " + ex.Message);
             _ = WhatsAppAlerts.NotifyAsync(websiteChanged ? RepairPlanner.WebsiteChangedMessage + " Scheduled workflow stopped" : "Scheduled workflow failed", ex, Log);
         }
         finally
         {
             stopKeys.Stop();
-            if (connectionBegan) await EndRunConnectionAsync(succeeded);
+            try { if (connectionBegan) await EndRunConnectionAsync(succeeded); }
+            catch (Exception ex) { Log("Scheduled run connection cleanup failed: " + ex.Message); }
             _running = false; _runCancellation?.Dispose(); _runCancellation = null; options?.Variables.Clear(); _activeSchedule = null;
             _scheduleStore.Save(_schedules); UpdateControls(); UpdateScheduleStatus();
             CompleteRepairRun(succeeded);

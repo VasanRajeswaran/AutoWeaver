@@ -23,7 +23,7 @@ public sealed partial class PlaywrightWorkflowRunner
     {
         _aiRecovery = null; _aiRecoveryProvider?.Dispose(); _aiRecoveryProvider = null; _completedForRecovery.Clear(); _replacedByRecovery.Clear();
         _recoverySettings = null; _aiStepProviderForTests = settings.AiProviderForTests;
-        _unattendedRun = settings.ReportMetadata?.RunMode?.StartsWith("scheduled", StringComparison.Ordinal) == true || settings.AiRecovery is { Enabled: true };
+        _unattendedRun = settings.ReportMetadata?.RunMode?.StartsWith("scheduled", StringComparison.Ordinal) == true || settings.ReportMetadata?.RunMode == JobReporting.ForceRunMode || settings.AiRecovery is { Enabled: true };
         if (settings.AiRecovery is not { Enabled: true } recovery || settings.AiAgent is not { } agent) return;
         _recoverySettings = recovery;
         try
@@ -54,6 +54,7 @@ public sealed partial class PlaywrightWorkflowRunner
             catch (Exception ex) when (_aiRecovery != null && attempt < 3 && !ct.IsCancellationRequested && Recoverable(_stepStage, ex) && _aiRecovery.CanStartIncident
                 && step.Kind is not ("manual" or "agent") && !step.Sensitive)
             {
+                _scheduledErrorObserved?.Invoke(step.Id);
                 var failure = _stepStage switch
                 {
                     "browser action" => "the element is there but cannot be used (covered by a dialog or popup, hidden or disabled)",
@@ -108,6 +109,7 @@ public sealed partial class PlaywrightWorkflowRunner
             // The step already sent an order-like request (or is marked never to repeat): recovery could do it again.
             && step.Repeat != ActionSafety.Never && !ActionSafety.MayHaveCommitted(step, Observations.RequestsForLatest(step.Id)))
         {
+            _scheduledErrorObserved?.Invoke(step.Id);
             Log?.Invoke($"'{step.Label}' ran but its expected result did not appear ({AiProviders.Trim(ex.Message, 140)}). AI Recovery looks at the page.");
             _stepStage = "AI recovery";
             var origin = new Uri(page.Url).GetLeftPart(UriPartial.Authority);

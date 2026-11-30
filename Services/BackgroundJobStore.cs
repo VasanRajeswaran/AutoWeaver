@@ -77,7 +77,9 @@ public sealed class BackgroundJobStore
                 || job.Message == null || job.Message.Length > 1000 || job.WorkflowName == null || job.WorkflowName.Length > 200
                 || !SafeAlias(job.BrowserProfile) || job.ArtifactsDirectory == null || job.StepIndex < -1 || job.StepTotal < 0 || job.AttemptCount < 0
                 || job.MaxAttempts is < 0 or > ScheduledRunRetry.MaximumRetries + 1
+                || !double.IsFinite(job.TargetRuntimeSeconds) || job.TargetRuntimeSeconds is < 0 or > 43200 || job.ErrorTimeoutMinutes is < 1 or > 120
                 || job.ScheduleId != null && !IsId(job.ScheduleId) || job.ScheduledRunId != null && !IsId(job.ScheduledRunId)
+                || job.ForceRequestId != null && (!ForceRunApi.IsRequestId(job.ForceRequestId) || job.ScheduleId != null || !IsId(job.ForceScheduleId))
                 || job.Status is BackgroundJobStatus.Running or BackgroundJobStatus.Paused && (job.StartedAt == null || job.CompletedAt != null)
                 || job.Status == BackgroundJobStatus.Paused && job.PausedAt == null
                 || job.Status is BackgroundJobStatus.Succeeded or BackgroundJobStatus.Failed or BackgroundJobStatus.Cancelled or BackgroundJobStatus.Interrupted && job.CompletedAt == null)
@@ -178,6 +180,7 @@ public sealed class BackgroundJobStore
         ArgumentNullException.ThrowIfNull(request);
         WorkflowStore.Validate(request.Workflow);
         if (request.Options == null || request.Options.RepeatCount is < 1 or > 100 || !double.IsFinite(request.Options.Speed) || request.Options.Speed is < .1 or > 10
+            || !double.IsFinite(request.Options.TargetRuntimeSeconds) || request.Options.TargetRuntimeSeconds is < 0 or > 43200
             || request.Options.Variables == null || request.Options.Variables.Count > 1000 || request.Options.Variables.Any(kv => kv.Key.Length > 200 || kv.Value == null || kv.Value.Length > 100000)
             || request.UserAgent == null || request.UserAgent.Length > 4096 || request.UserAgent.Any(c => c is '\r' or '\n'))
             throw new InvalidDataException("Invalid background run options.");
@@ -200,6 +203,36 @@ public sealed class BackgroundJobStore
         var id = SaveRequest(request); var job = CreateJob(request, id, now ?? DateTimeOffset.UtcNow);
         AddJob(state, job); SaveState(state); return job;
     }
+    /// <summary>
+    /// Queues a force run from the jobs website: one run of a schedule's workflow with that schedule's saved request,
+    /// browser profile and retry count. It claims no planned run (the day's plan is untouched) and, queued, it starts
+    /// before any scheduled run that is waiting (a queued job is always run before a new scheduled claim). Idempotent:
+    /// asking again for the same request returns the job already queued or running for it.
+    /// </summary>
+    /// <exception cref="InvalidDataException">The schedule is unknown, switched off, or its saved request cannot be read.</exception>
+    public BackgroundJob EnqueueForce(string scheduleId, string forceRequestId, DateTimeOffset now)
+    {
+        if (!ForceRunApi.IsRequestId(forceRequestId)) throw new InvalidDataException("Invalid force run request.");
+        using var lease = AcquireLock(); var state = ReadState();
+        if (state.Jobs.FirstOrDefault(j => j.ForceRequestId == forceRequestId && IsUnfinished(j)) is { } existing) return existing;
+        var entry = state.Schedules.FirstOrDefault(s => string.Equals(s.Schedule.Id, scheduleId, StringComparison.OrdinalIgnoreCase))
+            ?? throw new InvalidDataException("The schedule is no longer in the Server Worker.");
+        if (!entry.Schedule.Enabled) throw new InvalidDataException("The schedule is turned off" + (string.IsNullOrEmpty(entry.Schedule.PauseReason) ? "." : ": " + entry.Schedule.PauseReason));
+        ReadRequest(entry.RequestId);   // readable by this Windows account and valid, or the run is refused now rather than failing later
+        var job = new BackgroundJob
+        {
+            RequestId = entry.RequestId, WorkflowId = entry.Schedule.WorkflowId, WorkflowName = entry.Schedule.WorkflowName,
+            BrowserProfile = entry.BrowserProfile, CreatedAt = now, ForceRequestId = forceRequestId, ForceScheduleId = entry.Schedule.Id,
+            // Exactly as if the schedule fired now: its retries, error deadline and, with variable delay on, a runtime drawn
+            // from its range for a run due now (pacing, speed, VPN and identity come from the schedule's saved request).
+            MaxAttempts = ScheduledRunRetry.AttemptsOf(entry.Schedule), ErrorTimeoutMinutes = entry.Schedule.ErrorTimeoutMinutes,
+            TargetRuntimeSeconds = ScheduleRuntime.TargetSeconds(entry.Schedule, now), ScheduleRevision = entry.Schedule.Revision,
+            Message = "Force run from the jobs website; waiting for the background worker.",
+            Note = "Force run requested from the jobs website (" + forceRequestId + "). It does not use or move any planned run."
+        };
+        AddJob(state, job); SaveState(state); return job;
+    }
+    public BackgroundJob? GetJob(string jobId) { using var lease = AcquireLock(); return ReadState().Jobs.FirstOrDefault(j => j.Id == jobId); }
     public IReadOnlyList<BackgroundJob> GetJobs() { using var lease = AcquireLock(); return ReadState().Jobs.OrderByDescending(j => j.CreatedAt).ToArray(); }
     public BackgroundWorkerStatus GetStatus() { using var lease = AcquireLock(); return ReadState().Worker; }
     /// <summary>Every saved schedule from one read of the queue.</summary>
@@ -238,6 +271,11 @@ public sealed class BackgroundJobStore
         schedule.Recurrence = settings.Recurrence; schedule.Weekdays = settings.Weekdays.ToList(); schedule.SpecificDate = settings.SpecificDate; schedule.MinimumGapMinutes = settings.MinimumGapMinutes;
         schedule.ReserveMinutes = settings.ReserveMinutes;
         schedule.Retries = settings.Retries;
+        schedule.AddVariableDelay = settings.AddVariableDelay;
+        schedule.MinimumRuntimeMinutes = settings.MinimumRuntimeMinutes;
+        schedule.MaximumRuntimeMinutes = settings.MaximumRuntimeMinutes;
+        schedule.RuntimeGapMinutes = settings.RuntimeGapMinutes;
+        schedule.ErrorTimeoutMinutes = settings.ErrorTimeoutMinutes;
         schedule.EndDate = settings.EndDate;
         schedule.RunSkippedTimesAfterClockChange = settings.RunSkippedTimesAfterClockChange;
         schedule.RandomDays = settings.RandomDays; schedule.RandomDaysSeed = settings.RandomDaysSeed;
@@ -285,6 +323,8 @@ public sealed class BackgroundJobStore
             if (job.Status == BackgroundJobStatus.Pending && (!settings.Enabled || job.ScheduleRevision != schedule.Revision))
                 Invalidate(state, job, clock, settings.Enabled ? $"Replaced by revision {schedule.Revision} of the schedule before it started." : "Schedule paused before this run started.");
         }
+        // A force run of this schedule is stopped too when the schedule is switched off (an edit alone leaves it alone).
+        if (!settings.Enabled) StopForceRuns(state, schedule.Id, clock, "The schedule was turned off before this force run started.");
         ScheduleStore.Validate(schedule);
         SaveState(state, collectRequests: true);
     }
@@ -300,6 +340,15 @@ public sealed class BackgroundJobStore
         var slot = state.Schedules.FirstOrDefault(s => s.Schedule.Id == job.ScheduleId)?.Schedule.Slots.FirstOrDefault(s => s.Id == job.ScheduledRunId);
         if (slot?.Status != ScheduledRunStatus.Running) return;
         slot.Status = ScheduledRunStatus.Cancelled; slot.CompletedAt = slot.StartedAt > now ? slot.StartedAt : now; slot.Message = job.Message;
+    }
+    /// <summary>A queued force run of this schedule is cancelled; one in progress is asked to stop, like a scheduled run.</summary>
+    private static void StopForceRuns(State state, string scheduleId, DateTimeOffset now, string message)
+    {
+        foreach (var job in state.Jobs.Where(j => j.ForceRequestId != null && string.Equals(j.ForceScheduleId, scheduleId, StringComparison.OrdinalIgnoreCase) && IsUnfinished(j)))
+        {
+            job.CancelRequested = true;
+            if (job.Status == BackgroundJobStatus.Pending) Finish(state, job, BackgroundJobStatus.Cancelled, now, message);
+        }
     }
     public void Cancel(string jobId)
     {
@@ -325,6 +374,7 @@ public sealed class BackgroundJobStore
                 job.CancelRequested = true;
                 if (job.Status == BackgroundJobStatus.Pending) Finish(state, job, BackgroundJobStatus.Cancelled, DateTimeOffset.UtcNow, "Schedule paused before execution.");
             }
+            StopForceRuns(state, entry.Schedule.Id, DateTimeOffset.UtcNow, "The schedule was paused before this force run started.");
         }
         SaveState(state, collectRequests: true);
     }
@@ -344,6 +394,7 @@ public sealed class BackgroundJobStore
                 job.CancelRequested = true;
                 if (job.Status == BackgroundJobStatus.Pending) Finish(state, job, BackgroundJobStatus.Cancelled, DateTimeOffset.UtcNow, "Schedule deleted before execution.");
             }
+            StopForceRuns(state, entry.Schedule.Id, DateTimeOffset.UtcNow, "The schedule was deleted before this force run started.");
             state.Schedules.Remove(entry);
         }
         SaveState(state, collectRequests: true);
@@ -436,7 +487,7 @@ public sealed class BackgroundJobStore
                 {
                     RequestId = entry.RequestId, WorkflowId = entry.Schedule.WorkflowId, WorkflowName = entry.Schedule.WorkflowName,
                     BrowserProfile = entry.BrowserProfile, CreatedAt = now, ScheduleId = entry.Schedule.Id, ScheduledRunId = claim.Id,
-                    MaxAttempts = ScheduledRunRetry.AttemptsOf(entry.Schedule), Note = claim.Message, ScheduleRevision = entry.Schedule.Revision
+                    MaxAttempts = ScheduledRunRetry.AttemptsOf(entry.Schedule), TargetRuntimeSeconds = ScheduleRuntime.TargetSeconds(entry.Schedule, claim.DueAt), ErrorTimeoutMinutes = entry.Schedule.ErrorTimeoutMinutes, Note = claim.Message, ScheduleRevision = entry.Schedule.Revision
                 });
                 break;
             }

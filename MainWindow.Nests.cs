@@ -8,6 +8,51 @@ namespace AutoWeaver;
 /// <summary>Randomized nests: several alternative steps, of which one runs per session.</summary>
 public partial class MainWindow
 {
+    private WorkflowStep? _variableContextStep;
+    private bool _variableContextHeader;
+
+    private void PrepareVariableNestingMenu(object source)
+    {
+        _variableContextStep = ItemAt(StepsList, source)?.DataContext as WorkflowStep;
+        _variableContextHeader = false;
+        for (var node = source as DependencyObject; node != null;)
+        {
+            if (node is FrameworkElement { Name: "NestHeaderRow" }) { _variableContextHeader = true; break; }
+            node = node is System.Windows.Media.Visual ? System.Windows.Media.VisualTreeHelper.GetParent(node) : LogicalTreeHelper.GetParent(node);
+        }
+    }
+
+    private void VariableNestingMenu_Opened(object sender, RoutedEventArgs e)
+    {
+        var step = _variableContextStep ?? CurrentEditStep;
+        var nest = _workflow.Nests.FirstOrDefault(n => n.Id == step?.NestId);
+        VariableNestingMenu.IsEnabled = nest != null && StepsEditable && !_running;
+        VariableNestingMenu.IsChecked = nest != null && (nest.ChooseAvailable || (!_variableContextHeader && step!.VariableNesting));
+        // A nest-wide setting is inherited; disable it at the header before setting individual options.
+        if (!_variableContextHeader && nest?.ChooseAvailable == true) VariableNestingMenu.IsEnabled = false;
+        VariableNestingMenu.ToolTip = _variableContextHeader
+            ? "Choose an available recorded option when this nest is reached."
+            : nest?.ChooseAvailable == true ? "Enabled for the entire nest. Change this on the nest header."
+            : "If this option is selected but unavailable, choose an available recorded sibling.";
+    }
+
+    private void VariableNesting_Click(object sender, RoutedEventArgs e)
+    {
+        var step = _variableContextStep ?? CurrentEditStep;
+        var nest = _workflow.Nests.FirstOrDefault(n => n.Id == step?.NestId);
+        if (nest == null || !StepsEditable || _running) return;
+        if (_variableContextHeader) nest.ChooseAvailable = VariableNestingMenu.IsChecked;
+        else step!.VariableNesting = VariableNestingMenu.IsChecked;
+        _dirty = true;
+        RefreshNests();
+    }
+
+    private void VariableNestingMenu_Closed(object sender, RoutedEventArgs e)
+    {
+        _variableContextStep = null;
+        _variableContextHeader = false;
+    }
+
     private List<WorkflowStep> SelectedSteps() =>
         StepsList.SelectedItems.Cast<WorkflowStep>().OrderBy(step => _workflow.Steps.IndexOf(step)).ToList();
 

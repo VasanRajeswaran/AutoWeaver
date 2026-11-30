@@ -40,12 +40,16 @@ public static class BackgroundWorkerHost
             try { File.WriteAllText(Path.Combine(EngineStore.Root, "worker-engine.txt"), $"{DateTimeOffset.UtcNow:O} pid {Environment.ProcessId}: {EngineBootstrap.Describe()}"); } catch { }
             // AW Jobs shows the week ahead; the worker keeps it current while it runs (it owns the run states).
             _ = PublishSchedulesAsync(store, publishStop.Token);
+            // Force runs from the jobs website: this process sends the schedule, so it is the one that polls for them.
+            string? browserNotReady = null;
+            _ = ForceRunsAsync(store, () => browserNotReady, publishStop.Token);
             while (!token.IsCancellationRequested)
             {
                 // 0.20.6: with no usable background browser nothing is claimed; due runs wait (a random run within its window,
                 // a fixed-time run within its 30-minute grace) instead of failing every attempt and switching the schedule off.
                 // The idle branch below still starts the engine update, and the worker restarts on the new browser.
                 var notReady = EngineBootstrap.BackgroundBrowserNotReady();
+                browserNotReady = notReady;
                 if (store.Heartbeat(null, DateTimeOffset.UtcNow, notReady)) break;
                 if (!TestIsolation.OwnerAlive()) { store.EndWorker("Test worker ended: the check that started it has finished."); break; }
                 // One workflow at a time on this machine. The lease is taken before a job is claimed and kept
@@ -82,22 +86,24 @@ public static class BackgroundWorkerHost
                 }
                 catch (IOException) { } catch (UnauthorizedAccessException) { }
                 using var jobStop = CancellationTokenSource.CreateLinkedTokenSource(token);
+                using var errorDeadline = new ErrorRecoveryDeadline(jobStop, job.ErrorTimeoutMinutes);
                 using var watchStop = new CancellationTokenSource();
                 var pause = new BackgroundJobPause((paused, at, limit) => store.MarkPaused(job.Id, paused, at, limit));
                 var watch = MonitorAsync(store, job.Id, jobStop, pause, watchStop.Token);
                 string? failedVpn = null;
                 try
                 {
-                    if (job.ScheduleId != null)
-                        await ScheduledRunRetry.RunAsync(job.MaxAttempts, (attempt, ct) => ExecuteJobAsync(store, job, ct, failedVpn, id => failedVpn = id, attempt, pause), jobStop.Token);
+                    // A force run retries like the schedule it belongs to (MaxAttempts was taken from that schedule).
+                    if (job.ScheduleId != null || job.IsForceRun)
+                        await ScheduledRunRetry.RunAsync(job.MaxAttempts, (attempt, ct) => ExecuteJobAsync(store, job, ct, failedVpn, id => failedVpn = id, attempt, pause, errorDeadline), jobStop.Token);
                     else
                     {
                         var attempt = 0;
-                        await VpnWorkflowRecovery.RunAsync(ct => ExecuteJobAsync(store, job, ct, failedVpn, id => failedVpn = id, ++attempt, pause), _ => Task.CompletedTask, jobStop.Token);
+                        await VpnWorkflowRecovery.RunAsync(ct => ExecuteJobAsync(store, job, ct, failedVpn, id => failedVpn = id, ++attempt, pause, errorDeadline), _ => Task.CompletedTask, jobStop.Token);
                     }
                 }
                 catch (OperationCanceledException)
-                { store.Complete(job.Id, BackgroundJobStatus.Cancelled, DateTimeOffset.UtcNow, pause.StopReason ?? "Stopped by the user."); }
+                { store.Complete(job.Id, errorDeadline.Expired ? BackgroundJobStatus.Failed : BackgroundJobStatus.Cancelled, DateTimeOffset.UtcNow, errorDeadline.Expired ? errorDeadline.Message : pause.StopReason ?? "Stopped by the user."); }
                 finally { watchStop.Cancel(); await watch; }
                 // The job reached its outcome here, so its restart checkpoint (the protected request with the run's inputs)
                 // can never be used: only a run cut off by a crash is continued. Before 0.20.4 only a success removed it;
@@ -128,6 +134,50 @@ public static class BackgroundWorkerHost
             }
         }
     }
+    /// <summary>Every 5 seconds: advance the force run (force_claim every 30 s while none is active). See ForceRunCoordinator.</summary>
+    private static async Task ForceRunsAsync(BackgroundJobStore store, Func<string?> browserNotReady, CancellationToken token)
+    {
+        var host = new QueueForceRunHost(store, "server worker", executes: true,
+            extraBusy: _ => browserNotReady() is { } why ? new ForceBusy("Waiting for the background browser", why.Length > 200 ? why[..200] : why, QueueBehind: false) : null,
+            log: message => BoundedLog.Append(Path.Combine(store.RootDirectory, "force-runs.log"), $"{DateTimeOffset.Now:yyyy-MM-dd HH:mm:ss} {message}"),
+            afterComplete: () => SchedulePublisher.PublishAsync(store.GetSchedules(), "server worker", force: true));
+        var coordinator = new ForceRunCoordinator(host);
+        try
+        {
+            using var timer = new PeriodicTimer(TimeSpan.FromSeconds(5));
+            do
+            {
+                try { await coordinator.TickAsync(DateTimeOffset.UtcNow, token); }
+                catch (OperationCanceledException) when (token.IsCancellationRequested) { return; }
+                catch (Exception) { /* a busy file or an unexpected answer: the next tick tries again */ }
+            }
+            while (await timer.WaitForNextTickAsync(token));
+        }
+        catch (OperationCanceledException) { }
+    }
+
+    /// <summary>The usual length of this workflow's successful runs here (the median of the last ten), for expected_seconds.</summary>
+    private static int? TypicalSeconds(BackgroundJobStore store, string workflowId)
+    {
+        try
+        {
+            var seconds = store.GetJobs().Where(j => j.WorkflowId == workflowId && j.Status == BackgroundJobStatus.Succeeded && j.StartedAt != null && j.CompletedAt != null)
+                .Take(10).Select(j => (j.CompletedAt!.Value - j.StartedAt!.Value).TotalSeconds).Where(s => s > 0).Order().ToArray();
+            return seconds.Length == 0 ? null : (int)Math.Ceiling(seconds[seconds.Length / 2]);
+        }
+        catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException or System.Text.Json.JsonException) { return null; }
+    }
+
+    /// <summary>
+    /// The end of a successful run: its outcome (the job and its scheduled run, with the schedule's state) is saved first,
+    /// and only then is the snapshot built and sent, so the snapshot sent after a run never lists that run as running.
+    /// </summary>
+    internal static async Task CompleteThenPublishAsync(BackgroundJobStore store, string jobId, BackgroundJobStatus status, string message, Func<IReadOnlyList<WorkflowSchedule>, Task> publish)
+    {
+        store.Complete(jobId, status, DateTimeOffset.UtcNow, message);
+        await publish(store.GetSchedules());
+    }
+
     /// <summary>Every few seconds: send the week ahead to AW Jobs when it changed (or every 10 minutes).</summary>
     private static async Task PublishSchedulesAsync(BackgroundJobStore store, CancellationToken token)
     {
@@ -143,14 +193,19 @@ public static class BackgroundWorkerHost
         }
         catch (OperationCanceledException) { }
     }
-    private static async Task<bool> ExecuteJobAsync(BackgroundJobStore store, BackgroundJob job, CancellationToken parentToken, string? failedVpn, Action<string?> rememberFailedVpn, int attempt, BackgroundJobPause pause)
+    private static async Task<bool> ExecuteJobAsync(BackgroundJobStore store, BackgroundJob job, CancellationToken parentToken, string? failedVpn, Action<string?> rememberFailedVpn, int attempt, BackgroundJobPause pause, ErrorRecoveryDeadline errorDeadline)
     {
         parentToken.ThrowIfCancellationRequested();
         store.BeginAttempt(job.Id, attempt);
         var maxAttempts = ScheduledRunRetry.Normalize(job.MaxAttempts);
         // Actions of this attempt that make repeating it unsafe (an order, a payment…): no automatic retry then.
         var ledger = new ActionLedger();
-        var canRetry = job.ScheduleId != null && attempt < maxAttempts;
+        // A force run from the jobs website runs like a run of its schedule: the same retries, error deadline and AI
+        // Recovery Mode; only the restart checkpoint and the planned-run bookkeeping are the scheduled run's own.
+        var force = job.ForceRequestId;
+        var scheduleLike = job.ScheduleId != null || force != null;
+        var settingsScheduleId = job.ScheduleId ?? job.ForceScheduleId;
+        var canRetry = scheduleLike && attempt < maxAttempts;
         using var run = CancellationTokenSource.CreateLinkedTokenSource(parentToken);
         BackgroundExecutionRequest? request = null;
         var vpnLost = false;
@@ -158,16 +213,29 @@ public static class BackgroundWorkerHost
         string? activeReportId = null;
         var activeReportStarted = DateTimeOffset.UtcNow;
         var activeReportIteration = 1;
-        JobRunMetadata activeMetadata = new() { RunMode = job.ScheduleId == null ? "background" : "scheduled-headless" };
+        JobRunMetadata activeMetadata = new() { RunMode = force != null ? JobReporting.ForceRunMode : job.ScheduleId == null ? "background" : "scheduled-headless" };
+        if (force != null) activeMetadata = activeMetadata with { ForceRequestId = force, Attempt = attempt, ExpectedSeconds = job.TargetRuntimeSeconds > 0 ? (int)Math.Round(job.TargetRuntimeSeconds) : TypicalSeconds(store, job.WorkflowId) };
         JobRunLog? reportLog = null; // The current repetition's log for its job report.
         string? reportError = null;
+        ForceRunHeartbeat? heartbeat = null;
+        // Force runs report under the request's run_job_id, then run_job_id-2, -3 … (one per attempt or repetition).
+        async Task<string?> StartReportAsync(int repetition, DateTimeOffset started)
+        {
+            if (force == null || activeReportSettings == null)
+                return await JobReporting.StartAsync(activeReportSettings, job.WorkflowName, repetition, started, activeMetadata);
+            var id = ForceRunStore.BeginReport(force, attempt, started);
+            var startedId = await JobReporting.StartAsync(activeReportSettings, job.WorkflowName, repetition, started, activeMetadata, id);
+            if (heartbeat == null) heartbeat = new ForceRunHeartbeat(activeReportSettings, id, run.Token); else heartbeat.JobId = id;
+            return startedId;
+        }
+        void ReportFinalized(string? id) { if (force != null && id != null) ForceRunStore.ReportFinished(force, id); }
         try
         {
             request = store.ReadRequest(job.RequestId);
             if (request.Workflow.Id != job.WorkflowId || request.Workflow.BrowserProfile != job.BrowserProfile || request.ProfileSession != job.ProfileSession)
                 throw new InvalidDataException("The saved request does not match its queue entry.");
             activeReportSettings = request.ProfileSession ? null : JobReporting.Begin(activeMetadata.RunMode);
-            activeReportId = await JobReporting.StartAsync(activeReportSettings, job.WorkflowName, 1, activeReportStarted, activeMetadata);
+            activeReportId = await StartReportAsync(1, activeReportStarted);
             if (activeReportSettings != null) reportLog = new JobRunLog();
             // Reconstruct managed paths from validated identities rather than trusting saved display metadata.
             var artifactsDirectory = Path.Combine(store.RootDirectory, "Artifacts", job.Id, $"attempt-{attempt:D2}");
@@ -203,9 +271,10 @@ public static class BackgroundWorkerHost
                 else
                 {
                     activeReportStarted = reportStarted; activeReportIteration = repetition;
-                    activeReportId = await JobReporting.StartAsync(activeReportSettings, job.WorkflowName, repetition, reportStarted, activeMetadata);
+                    activeReportId = await StartReportAsync(repetition, reportStarted);
                     if (activeReportSettings != null) reportLog = new JobRunLog();
                 }
+                var repetitionDone = false;
                 run.Token.ThrowIfCancellationRequested();
                 using var gateway = new BrowserProxyGateway(); gateway.Start();
                 using var vpn = new BrowserVpnSession(gateway);
@@ -216,6 +285,13 @@ public static class BackgroundWorkerHost
                 IDisposable? reportRoute = null;
                 NetworkRoute? networkRoute = null;
                 TunnelRunGuard? tunnelGuard = null;
+                // This run's route and identity, as the reports show them.
+                JobRunMetadata WithRoute(JobRunMetadata? m) => (m ?? new()) with { UserAgent = userAgent, PublicIp = networkRoute?.PublicIp ?? vpn.Verification?.PublicIp,
+                    VpnProfile = networkRoute != null ? networkRoute.Profile.Name + " (" + networkRoute.Profile.Kind + ")" : profile?.Name, VpnEndpoint = profile?.Endpoint, VpnVerification = networkRoute != null && !networkRoute.UsesVpnTunnel ? networkRoute.Profile.Type : vpn.Verification?.Status.ToString(),
+                    VpnCheckedAt = vpn.Verification?.CheckedAt, Country = vpn.Verification?.Country, City = vpn.Verification?.City };
+                // The start report was queued before the tunnel existed and is sent only through it: it gets the route
+                // details now, just before the tunnel opens for reports (once it is sent, only the finish carries them).
+                IDisposable OpenReportRoute() { JobReporting.UpdatePendingStart(activeReportId, WithRoute); return ReportRoute.Use(vpn, gateway); }
                 try
                 {
                     // A connection chosen in Preferences › Network › Connections (for this workflow, or as the default)
@@ -232,9 +308,9 @@ public static class BackgroundWorkerHost
                         try { networkRoute = await NetworkRoutes.ApplyAsync(networkProfile, networkSettings!, new NetworkProfileStore(), gateway, vpn, profiles, Log, run.Token); }
                         catch (Exception ex) when (ex is not OperationCanceledException) { throw new PreparationException(ex.Message); }
                         Log($"Run {repetition}/{repetitions} · {networkRoute.Description}");
-                        if (networkRoute.NordVerified) { guard = new VpnRunGuard(vpn, gateway, run); reportRoute = ReportRoute.Use(vpn, gateway); }
-                        else if (networkRoute.UsesVpnTunnel) tunnelGuard = new TunnelRunGuard(vpn, gateway, run);
                         if (rotateIdentity && settings != null) userAgent = settings.RuntimeDefaultUserAgent;
+                        if (networkRoute.NordVerified) { guard = new VpnRunGuard(vpn, gateway, run); reportRoute = OpenReportRoute(); }
+                        else if (networkRoute.UsesVpnTunnel) tunnelGuard = new TunnelRunGuard(vpn, gateway, run);
                     }
                     else if (rotateIdentity)
                     {
@@ -286,7 +362,7 @@ public static class BackgroundWorkerHost
                         Log($"Run {repetition} · NordVPN verified for the browser route.");
                         guard = new VpnRunGuard(vpn, gateway, run);
                         // Reports and the schedule are uploaded through this verified tunnel while it lasts.
-                        reportRoute = ReportRoute.Use(vpn, gateway);
+                        reportRoute = OpenReportRoute();
                     }
                     else if (networkRoute == null)
                     {
@@ -296,12 +372,10 @@ public static class BackgroundWorkerHost
                     }
                     run.Token.ThrowIfCancellationRequested();
                     var iteration = repetition;
-                    activeMetadata = activeMetadata with { UserAgent = userAgent, PublicIp = networkRoute?.PublicIp ?? vpn.Verification?.PublicIp,
-                        VpnProfile = networkRoute != null ? networkRoute.Profile.Name + " (" + networkRoute.Profile.Kind + ")" : profile?.Name, VpnEndpoint = profile?.Endpoint, VpnVerification = networkRoute != null && !networkRoute.UsesVpnTunnel ? networkRoute.Profile.Type : vpn.Verification?.Status.ToString(),
-                        VpnCheckedAt = vpn.Verification?.CheckedAt, Country = vpn.Verification?.Country, City = vpn.Verification?.City };
+                    activeMetadata = WithRoute(activeMetadata);
                     // AI Recovery Mode: only scheduled runs, only when that schedule switched it on, with the agent it names.
                     AiRecoverySettings? aiRecovery = null; AiAgent? aiAgent = null;
-                    if (job.ScheduleId != null && store.GetScheduleById(job.ScheduleId)?.AiRecovery is { Enabled: true } recoverySettings)
+                    if (settingsScheduleId != null && store.GetScheduleById(settingsScheduleId)?.AiRecovery is { Enabled: true } recoverySettings)
                     {
                         try
                         {
@@ -312,7 +386,7 @@ public static class BackgroundWorkerHost
                         catch (Exception ex) when (ex is IOException or InvalidDataException or System.Text.Json.JsonException) { Log("AI Completion Agents could not be read; AI Recovery Mode is off for this run."); }
                     }
                     // "Latest compatible" agents check for a newer model at most once a day, through this run's own route.
-                    if (job.ScheduleId != null)
+                    if (scheduleLike)
                     {
                         var aiIds = request.Workflow.Steps.Where(s => s.Kind == "aiAgent" && s.Ai != null).Select(s => s.Ai!.AgentId).ToList();
                         if (aiAgent != null) aiIds.Add(aiAgent.Id);
@@ -323,17 +397,20 @@ public static class BackgroundWorkerHost
                             catch (Exception ex) when (ex is IOException or InvalidDataException or System.Text.Json.JsonException) { }
                         }
                     }
+                    if (scheduleLike) errorDeadline.Recovered(""); // Preparation succeeded; a previous setup failure no longer owns a deadline.
                     var runner = new PlaywrightWorkflowRunner();
                     runner.Progress += progress => store.Progress(job.Id, automatic ? progress with { Iteration = iteration } : progress);
+                    if (heartbeat != null) runner.Progress += heartbeat.Update;
                     runner.Log += Log;
                     pause.Attach(runner);   // Pause and Resume from the studio reach this runner (0.20.5)
                     var options = automatic ? new ReplayOptions
                     {
-                        RepeatCount = 1, Speed = request.Options.Speed, UseWindowsCursor = false,
+                        RepeatCount = 1, Speed = request.Options.Speed, UseWindowsCursor = false, TargetRuntimeSeconds = job.TargetRuntimeSeconds, ErrorObserved = !scheduleLike ? null : errorDeadline.Observe,
                         Variables = new(request.Options.Variables, StringComparer.Ordinal),
                         // A continuation after a restart: only its first repetition skips the steps already done.
                         ResumeAtStepId = repetition == 1 ? request.Options.ResumeAtStepId : null,
                     } : request.Options;
+                    if (scheduleLike) { options.TargetRuntimeSeconds = job.TargetRuntimeSeconds; options.ErrorObserved = errorDeadline.Observe; options.ErrorRecovered = errorDeadline.Recovered; }
                     try
                     {
                         await runner.RunAsync(request.Workflow, options, new BackgroundBrowserOptions
@@ -348,10 +425,13 @@ public static class BackgroundWorkerHost
                             CheckpointRequest = job.ScheduleId != null && request.Options.RepeatCount <= 1 ? request : null,
                             ReportCompletion = !request.ProfileSession,
                             ReportIteration = repetition, ReportStarted = reportStarted,
-                            ReportId = activeReportId, ReportFinalized = () => activeReportId = null, ReportLog = reportLog,
+                            ReportId = activeReportId, ReportFinalized = () => { ReportFinalized(activeReportId); activeReportId = null; }, ReportLog = reportLog,
+                            ReportStep = heartbeat == null ? null : () => heartbeat.Step,
                             ReportMetadata = new JobRunMetadata { UserAgent = userAgent, PublicIp = vpn.Verification?.PublicIp,
                                 VpnProfile = profile?.Name, VpnEndpoint = profile?.Endpoint, VpnVerification = vpn.Verification?.Status.ToString(),
-                                VpnCheckedAt = vpn.Verification?.CheckedAt, Country = vpn.Verification?.Country, City = vpn.Verification?.City, RunMode = job.ScheduleId == null ? "background" : request.Workflow.Headless ? "scheduled-headless" : "scheduled-headed" },
+                                VpnCheckedAt = vpn.Verification?.CheckedAt, Country = vpn.Verification?.Country, City = vpn.Verification?.City,
+                                RunMode = force != null ? JobReporting.ForceRunMode : job.ScheduleId == null ? "background" : request.Workflow.Headless ? "scheduled-headless" : "scheduled-headed",
+                                ForceRequestId = force, Attempt = force != null ? attempt : null },
                             CompletedVariables = automatic ? values =>
                             {
                                 request.Options.Variables.Clear();
@@ -365,17 +445,33 @@ public static class BackgroundWorkerHost
                         if (automatic) options.Variables.Clear();
                         foreach (var committed in runner.Ledger.Items) ledger.Add(committed with { Label = repetitions > 1 ? $"{committed.Label} (run {repetition})" : committed.Label });
                     }
+                    repetitionDone = true;
                 }
                 finally
                 {
+                    // The last repetition succeeded: its outcome is saved now, before the snapshot below is built, so the
+                    // snapshot sent as the run ends says how it ended (never "running"). A failure is saved by the catch
+                    // blocks after the tunnel closed; the snapshot is then sent by the publisher's own timer.
+                    var completeNow = repetitionDone && repetition == repetitions && !run.IsCancellationRequested && !(guard?.Lost ?? false);
                     if (reportRoute != null)
                     {
                         // Send this repetition's report (and the schedule) before the tunnel closes; anything that
                         // cannot be sent stays queued for the next verified tunnel. Never over the normal connection.
                         if (!guard!.Lost)
                         {
-                            try { await JobReporting.FlushAsync().WaitAsync(TimeSpan.FromSeconds(20)); } catch (Exception) { }
-                            try { await SchedulePublisher.PublishAsync(store.GetSchedules(), "server worker", force: true).WaitAsync(TimeSpan.FromSeconds(15)); } catch (Exception) { }
+                            try { await JobReporting.DrainBeforeDisconnectAsync(); } catch (Exception) { }
+                            // While an error is still being handled (an exception is on its way out of this repetition), the
+                            // outcome is not saved yet, so no snapshot is forced here: it would still show the run as running.
+                            if (repetitionDone)
+                            {
+                                try
+                                {
+                                    if (completeNow) { await CompleteThenPublishAsync(store, job.Id, BackgroundJobStatus.Succeeded, "Workflow completed and required outcomes passed.",
+                                        schedules => SchedulePublisher.PublishAsync(schedules, "server worker", force: true).WaitAsync(TimeSpan.FromSeconds(15))); }
+                                    else await SchedulePublisher.PublishAsync(store.GetSchedules(), "server worker", force: true).WaitAsync(TimeSpan.FromSeconds(15));
+                                }
+                                catch (Exception) { }
+                            }
                         }
                         reportRoute.Dispose(); reportRoute = null;
                     }
@@ -395,7 +491,7 @@ public static class BackgroundWorkerHost
             store.Complete(job.Id, BackgroundJobStatus.Succeeded, DateTimeOffset.UtcNow, "Workflow completed and required outcomes passed.");
             RunCheckpoints.Delete(Path.Combine(RunCheckpoints.FolderFor(store.RootDirectory), job.Id + ".json"));
         }
-        catch (Exception) when (vpnLost && !pause.Held && !ledger.Any && (job.ScheduleId == null || canRetry) && request?.ProfileSession == false && !parentToken.IsCancellationRequested && !store.Heartbeat(job.Id, DateTimeOffset.UtcNow))
+        catch (Exception) when (vpnLost && !pause.Held && !ledger.Any && (!scheduleLike || canRetry) && request?.ProfileSession == false && !parentToken.IsCancellationRequested && !store.Heartbeat(job.Id, DateTimeOffset.UtcNow))
         {
             File.AppendAllText(Path.Combine(store.RootDirectory, "Artifacts", job.Id, "run.log"),
                 DateTimeOffset.UtcNow.ToString("O") + " VPN interrupted or IP changed. Browser session discarded; restarting from step 1 with fresh API inputs. Stop cancels retries." + Environment.NewLine);
@@ -403,11 +499,12 @@ public static class BackgroundWorkerHost
         }
         catch (OperationCanceledException) when (run.IsCancellationRequested && !vpnLost || parentToken.IsCancellationRequested)
         {
-            store.Complete(job.Id, BackgroundJobStatus.Cancelled, DateTimeOffset.UtcNow,
-                pause.StopReason ?? (job.ProfileSession ? "Profile session closed." : "Run cancelled. Completed actions were not rolled back."));
+            store.Complete(job.Id, errorDeadline.Expired ? BackgroundJobStatus.Failed : BackgroundJobStatus.Cancelled, DateTimeOffset.UtcNow,
+                errorDeadline.Expired ? errorDeadline.Message : pause.StopReason ?? (job.ProfileSession ? "Profile session closed." : "Run cancelled. Completed actions were not rolled back."));
         }
         catch (Exception ex)
         {
+            if (scheduleLike) errorDeadline.Observe();
             var message = ex switch
             {
                 PreparationException => ex.Message,
@@ -430,10 +527,10 @@ public static class BackgroundWorkerHost
             }
             if (parentToken.IsCancellationRequested || store.Heartbeat(job.Id, DateTimeOffset.UtcNow))
             {
-                store.Complete(job.Id, BackgroundJobStatus.Cancelled, DateTimeOffset.UtcNow, pause.StopReason ?? "Stopped by the user. No further retry started.");
+                store.Complete(job.Id, errorDeadline.Expired ? BackgroundJobStatus.Failed : BackgroundJobStatus.Cancelled, DateTimeOffset.UtcNow, errorDeadline.Expired ? errorDeadline.Message : pause.StopReason ?? "Stopped by the user. No further retry started.");
                 return false;
             }
-            if (job.ScheduleId != null) message = $"Failed {ScheduledRunRetry.Describe(attempt)}. {message}";
+            if (scheduleLike) message = $"Failed {ScheduledRunRetry.Describe(attempt)}. {message}";
             await WhatsAppAlerts.NotifyAsync(RepairPlanner.IsFlagged(message) ? RepairPlanner.WebsiteChangedMessage + " Background workflow stopped" : "Background workflow failed", ex);
             store.Complete(job.Id, BackgroundJobStatus.Failed, DateTimeOffset.UtcNow, message);
         }
@@ -441,9 +538,11 @@ public static class BackgroundWorkerHost
         {
             if (activeReportId != null)
                 await JobReporting.CompleteAsync(activeReportSettings, job.WorkflowName, activeReportIteration, activeReportStarted,
-                    run.IsCancellationRequested && !vpnLost ? "cancelled" : "failed",
+                    run.IsCancellationRequested && !vpnLost && !errorDeadline.Expired ? "cancelled" : "failed",
                     () => throw new InvalidOperationException("The browser was not available for a final screenshot."),
                     metadata: activeMetadata with { RunLog = reportLog?.Text ?? "", Error = reportError }, runId: activeReportId);
+            ReportFinalized(activeReportId);
+            if (heartbeat != null) await heartbeat.DisposeAsync();
             request?.Options.Variables.Clear();
         }
         return false;

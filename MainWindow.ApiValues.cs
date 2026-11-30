@@ -22,6 +22,7 @@ public partial class MainWindow
 
     private void Steps_RightClick(object sender, MouseButtonEventArgs e)
     {
+        PrepareVariableNestingMenu(e.OriginalSource);
         if (!StepsEditable && !_running) return;   // during a run the menu's Delete acts on the step right-clicked
         // Right-clicking inside a multi-selection keeps it (for Nest); elsewhere it selects just that step.
         if (ItemAt(StepsList, e.OriginalSource) is { IsSelected: false } item)

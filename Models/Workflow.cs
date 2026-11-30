@@ -124,6 +124,9 @@ public sealed class StepNest : ObservableModel
     /// <summary>Choose from strictly matched, enabled options when this nest is reached.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool ChooseAvailable { get => _chooseAvailable; set => Set(ref _chooseAvailable, value); }
+    // Keep ChooseAvailable for workflows saved by earlier releases.
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool VariableNesting { get => ChooseAvailable; set => ChooseAvailable = value; }
     private bool _collapsed = true;
     public bool Collapsed { get => _collapsed; set => Set(ref _collapsed, value); }
     public string Name { get => _name; set => Set(ref _name, value); }
@@ -165,6 +168,10 @@ public sealed class WorkflowStep : ObservableModel
     public bool Enabled { get => _enabled; set => Set(ref _enabled, value); }
     public bool Sensitive { get => _sensitive; set => Set(ref _sensitive, value); }
     public bool Optional { get => _optional; set => Set(ref _optional, value); }
+    private bool _variableNesting;
+    /// <summary>When selected in a nest, allow an available sibling if this option is absent.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool VariableNesting { get => _variableNesting; set => Set(ref _variableNesting, value); }
     public int DelayMs { get => _delayMs; set => Set(ref _delayMs, value); }
     public int TimeoutMs { get => _timeoutMs; set => Set(ref _timeoutMs, value); }
     public double X { get; set; }
@@ -522,6 +529,9 @@ public sealed class PointerPoint
 
 public sealed class ReplayOptions
 {
+    public double TargetRuntimeSeconds { get; set; }
+    [JsonIgnore] public Action<string>? ErrorObserved { get; set; }
+    [JsonIgnore] public Action<string>? ErrorRecovered { get; set; }
     /// <summary>A continuation after a worker restart: steps before this one were completed and are not repeated.</summary>
     public string? ResumeAtStepId { get; set; }
     public double Speed { get; set; } = 1;

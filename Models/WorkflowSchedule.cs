@@ -27,6 +27,11 @@ public sealed class WorkflowSchedule
     /// this schedule's runs, and its own runs are at least this far apart. 0 means not set.
     /// </summary>
     public int ReserveMinutes { get; set; }
+    public bool AddVariableDelay { get; set; }
+    public int MinimumRuntimeMinutes { get; set; } = 3;
+    public int MaximumRuntimeMinutes { get; set; } = 10;
+    public double RuntimeGapMinutes { get; set; }
+    public int ErrorTimeoutMinutes { get; set; } = 15;
     /// <summary>
     /// How many times a failed run restarts from step 1 straight away (0–10). Null means not set: three.
     /// </summary>

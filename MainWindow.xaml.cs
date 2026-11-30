@@ -299,6 +299,7 @@ public partial class MainWindow : Window
     private void UpdateControls()
     {
         UpdateRunFocus();
+        SyncStudioRunMarker();   // tells the Server Worker a studio run is going (force runs wait for it)
         if (_closing) return;
         UpdateRunAccent();
         SyncLifecyclePause();

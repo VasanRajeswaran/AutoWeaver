@@ -755,6 +755,7 @@ public sealed partial class BrowserAutomation : IDisposable
                 // Randomized nests choose one member for each repetition; the other members sit this run out.
                 var nestChoices = _iterationNestChoices = queue.BeginIteration(iteration);
                 var availableNests = new AvailableNestSelection();
+                var pacer = new WorkflowPacer(options.TargetRuntimeSeconds);
                 StepNests.Plan(workflow, workflow.Steps.Where(s => s.Enabled).ToArray(), chosen: (nest, pick, members) =>
                 {
                     nestChoices[nest.Id] = pick.Id;
@@ -806,8 +807,9 @@ public sealed partial class BrowserAutomation : IDisposable
                     try
                     {
                         var selected = await availableNests.ResolveAsync(workflow, step, ProbeAvailableNestAsync, StepNests.DefaultChooser, m => Log?.Invoke(m), ct);
-                        if (workflow.Nests.Any(n => n.ChooseAvailable && string.Equals(n.Id, step.NestId, StringComparison.OrdinalIgnoreCase)))
+                        if (AvailableNestSelection.Applies(workflow, step))
                         { queue.SelectAvailableMember(step, selected); step = selected; }
+                        await pacer.BeforeAsync(step, after, m => Log?.Invoke(m), ct, options.Speed);
                         await CaptureDebugAsync(step, "Before");
                         if (step.Kind != "wait") await DelayAsync(_rhythm.BeforeAction(step.DelayMs), ct);
                         await CaptureStep(step, "Before");
@@ -834,7 +836,7 @@ public sealed partial class BrowserAutomation : IDisposable
                             if (Ledger.Assess(step, number, Observations, started: stepError is not IWebsiteChange { ActionPerformed: false }) is { } committed)
                                 Log?.Invoke($"  Step {number} {committed.Evidence}: if this run fails later it is not repeated automatically.");
                         }
-                        step.Status = "Passed";
+                        step.Status = "Passed"; _options.ErrorRecovered?.Invoke(step.Id);
                         Record(step, "Passed", stepStarted);
                         await CaptureDebugAsync(step, "After");
                         await CaptureStep(step, "After");
@@ -852,6 +854,7 @@ public sealed partial class BrowserAutomation : IDisposable
                         // No longer executing: from here on the failed step can be deleted (a repair or retry then never runs it).
                         queue.Finish(step, StepRunState.Failed, RedactRuntimeValues(ex.Message));
                         // The page no longer matches the recording: hand the browser to the user instead of failing.
+                        _options.ErrorObserved?.Invoke(step.Id);
                         if (ex is IWebsiteChange change && _options.PauseForRepair && !ct.IsCancellationRequested)
                         {
                             RepairResult repair;
@@ -863,7 +866,7 @@ public sealed partial class BrowserAutomation : IDisposable
                             catch (OperationCanceledException) { step.Status = "Stopped"; Record(step, "Stopped", stepStarted); queue.Mark(step, StepRunState.Cancelled); throw; }
                             if (repair.Resumed)
                             {
-                                if (repair.FailedStepCompleted) { step.Status = "Passed"; Record(step, "Passed", stepStarted); executed++; queue.Finish(step, StepRunState.Completed, "Its action was done; the repair continued after it."); }
+                                if (repair.FailedStepCompleted) { step.Status = "Passed"; _options.ErrorRecovered?.Invoke(step.Id); Record(step, "Passed", stepStarted); executed++; queue.Finish(step, StepRunState.Completed, "Its action was done; the repair continued after it."); }
                                 continue;
                             }
                         }

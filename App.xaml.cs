@@ -450,6 +450,22 @@ public partial class App : Application
             catch (Exception ex) { System.IO.Directory.CreateDirectory(output); await System.IO.File.WriteAllTextAsync(System.IO.Path.Combine(output, "failure.txt"), ex.ToString()); Shutdown(1); }
             return;
         }
+        if (e.Args.Contains("--force-run-check"))
+        {
+            // Force runs from the jobs website and the schedule snapshot, against a fake api.php on 127.0.0.1 (seconds, no browser).
+            ShutdownMode = ShutdownMode.OnExplicitShutdown;
+            var output = System.IO.Path.Combine(AppContext.BaseDirectory, "force-run-checks", Guid.NewGuid().ToString("N"));
+            System.IO.Directory.CreateDirectory(output);
+            var passed = new List<string>();
+            try
+            {
+                await Services.ForceRunChecks.RunAsync(passed);
+                await System.IO.File.WriteAllLinesAsync(System.IO.Path.Combine(output, "passed.txt"), passed.Append("ALL PASSED"));
+                Shutdown(0);
+            }
+            catch (Exception ex) { await System.IO.File.WriteAllLinesAsync(System.IO.Path.Combine(output, "failure.txt"), passed.Append(ex.ToString())); Shutdown(1); }
+            return;
+        }
         if (e.Args.Contains("--background-worker-check"))
         {
             ShutdownMode = ShutdownMode.OnExplicitShutdown;

@@ -52,6 +52,10 @@ public sealed class JobsServerWindow : HostableWindow
         viaVpn.Unchecked += (_, _) => { ShowRoute(); routeHint.Foreground = UiTheme.Warning; };
         ShowRoute();
         connection.Children.Add(routeHint);
+        var control = new CheckBox { Content = "Between runs, check for force runs and refresh the schedule over the normal connection", IsChecked = settings.ControlOverNormalConnection, Margin = new Thickness(0, 12, 0, 0) };
+        control.SetResourceReference(ForegroundProperty, "Text");
+        connection.Children.Add(control);
+        connection.Children.Add(UiTheme.Help("Applies only while no verified VPN tunnel is up. Only the force run requests and the schedule (names and run times) use it; run reports, screenshots and logs follow the setting above."));
         panel.Children.Add(Boxed(connection));
 
         // 2 · Screenshots
@@ -82,8 +86,36 @@ public sealed class JobsServerWindow : HostableWindow
         shareBox.Children.Add(Hint("Sends workflow names, plan descriptions and run times for the next 7 days: never steps, values or VPN details. Turning this off clears the schedule from the website."));
         panel.Children.Add(Boxed(shareBox));
 
-        // 4 · Upload queue
-        panel.Children.Add(Section("4", "Upload queue"));
+        // 4 · Force runs from the website
+        panel.Children.Add(Section("4", "Force runs"));
+        var force = new StackPanel();
+        var forceBanner = new ContentControl();
+        var forceLine = UiTheme.Body("");
+        forceLine.TextWrapping = TextWrapping.Wrap;
+        var pollLine = UiTheme.Help("");
+        force.Children.Add(forceBanner);
+        force.Children.Add(forceLine);
+        force.Children.Add(pollLine);
+        force.Children.Add(UiTheme.Help("The website's Force run button runs a schedule's workflow once in the Server Worker. If another workflow is running, it waits (Awaiting) and starts as soon as that run ends. Checked every 30 seconds by the Server Worker, or by the studio while the worker is not running."));
+        void ShowForce()
+        {
+            var state = ForceRunStore.LoadStatus();
+            forceLine.Text = ForceText(state);
+            pollLine.Text = state.LastPollAt is { } polled
+                ? $"Last checked {polled.ToLocalTime():HH:mm:ss} by the {state.LastPollBy ?? "studio"}" + (string.IsNullOrEmpty(state.LastPollNote) ? "." : " · " + state.LastPollNote)
+                : "Not checked yet.";
+            var rejected = state.KeyRejectedAt is { } at && DateTimeOffset.UtcNow - at < ForceRunCoordinator.KeyPause;
+            forceBanner.Content = rejected ? UiTheme.Banner(ForceRunCoordinator.KeyRejectedText + " Force runs are paused until the key is saved again, or for 10 minutes.", UiStatus.Error) : null;
+        }
+        ShowForce();
+        var forceTimer = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromSeconds(5) };
+        forceTimer.Tick += (_, _) => ShowForce();
+        force.Loaded += (_, _) => forceTimer.Start();
+        force.Unloaded += (_, _) => forceTimer.Stop();
+        panel.Children.Add(Boxed(force));
+
+        // 5 · Upload queue
+        panel.Children.Add(Section("5", "Upload queue"));
         var queue = new StackPanel();
         var status = new TextBlock { TextWrapping = TextWrapping.Wrap, Text = readError.Length > 0 ? readError : JobReporting.LastStatus + " " + SchedulePublisher.LastStatus };
         queue.Children.Add(status);
@@ -105,12 +137,26 @@ public sealed class JobsServerWindow : HostableWindow
             {
                 var policy = scheduled.IsChecked == true ? JobReportSettings.ScheduledRuns : none.IsChecked == true ? JobReportSettings.NoRuns : JobReportSettings.AllRuns;
                 var keyText = key.Password.Length > 0 ? key.Password : hasKey ? JobReporting.Key(settings) : "";
-                JobReporting.Save(enabled.IsChecked == true, endpoint.Text.Trim(), keyText, policy, share.IsChecked == true, viaVpn.IsChecked == true);
+                JobReporting.Save(enabled.IsChecked == true, endpoint.Text.Trim(), keyText, policy, share.IsChecked == true, viaVpn.IsChecked == true, control.IsChecked == true);
+                // A saved key lifts the pause after "API key rejected" straight away (the saved key is new, so its fingerprint differs).
+                if (key.Password.Length > 0) { ForceRunStore.UpdateStatus(s => { s.KeyRejectedAt = null; s.KeyRejectedFor = null; }); ShowForce(); }
                 key.Clear();
                 Accept("Jobs server settings saved. They apply from the next run."); if (IsHosted) status.Text = "Saved. These settings apply from the next run.";
             }
             catch (Exception ex) { status.Text = ex.Message; }
         };
+    }
+
+    /// <summary>The last request and its state: Waiting, Awaiting: reason, Running, Done, Failed …</summary>
+    internal static string ForceText(ForceRunStatus state)
+    {
+        if (state.State == null) return "No force run requested yet.";
+        var what = state.State switch
+        {
+            "Awaiting" => "Awaiting" + (string.IsNullOrEmpty(state.Detail) ? "" : ": " + state.Detail),
+            _ => state.State + (string.IsNullOrEmpty(state.Detail) ? "" : " · " + state.Detail)
+        };
+        return $"Last request: {state.Workflow ?? "workflow not named"} · {what}" + (state.StateAt is { } at ? $" ({at.ToLocalTime():ddd HH:mm})" : "");
     }
 
     private static FrameworkElement Section(string number, string title)

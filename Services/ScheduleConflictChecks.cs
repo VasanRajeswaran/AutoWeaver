@@ -24,6 +24,10 @@ public static class ScheduleConflictChecks
         var passed = new List<string>();
         void Check(bool ok, string what) { if (!ok) throw new InvalidOperationException("Failed: " + what); passed.Add(what); }
 
+        await ScheduleRuntimeChecks.RunAsync(passed);
+        await JobReportingDeliveryChecks.RunAsync(passed);
+        await ForceRunChecks.RunAsync(passed);
+
         // ---------------------------------------------------------------- unchanged behaviour (regression)
         {
             var planner = new RandomDailyScheduler(Utc, new Random(7));
@@ -175,6 +179,23 @@ public static class ScheduleConflictChecks
             var original = saved.Slots.Concat(saved.History.SelectMany(day => day.Slots)).Single(s => s.DueAt == Morning.AddMinutes(45));
             Check(claimedLate == null && original.Status == ScheduledRunStatus.Missed,
                 "Without a run ahead of it, a fixed run found 55 minutes late is still missed (unchanged).");
+        }
+
+        // A failed scheduled claim releases the real persisted worker queue.
+        {
+            var queue = new BackgroundJobStore(Path.Combine(output, "queue-error"));
+            var planner = new RandomDailyScheduler(Utc, new Random(19));
+            var scheduled = Fixed("Paced", 10, "09:30", "10:00", "10:30", "11:00", "11:30");
+            scheduled.Enabled = true; scheduled.AddVariableDelay = true; scheduled.ErrorTimeoutMinutes = 15;
+            queue.SaveSchedule(Request(Flow(scheduled.WorkflowId, "Paced")), scheduled, Morning, planner);
+            var first = queue.ClaimNext(Morning.AddMinutes(30), planner)!;
+            Check(first.TargetRuntimeSeconds is >= 180 and <= 600 && first.ErrorTimeoutMinutes == 15, "The claimed worker job receives its saved duration and error timeout.");
+            queue.Complete(first.Id, BackgroundJobStatus.Succeeded, Morning.AddMinutes(40), "Done");
+            var second = queue.ClaimNext(Morning.AddHours(1), planner)!;
+            queue.Complete(second.Id, BackgroundJobStatus.Failed, Morning.AddHours(1).AddMinutes(15), "Error timeout");
+            var third = queue.ClaimNext(Morning.AddMinutes(90), planner);
+            Check(third != null && third.Id != second.Id && queue.GetScheduleById(scheduled.Id)!.Enabled,
+                "After run two fails, the persisted worker queue starts run three without intervention.");
         }
 
         // ---------------------------------------------------------------- the person's own schedules (read-only copies)

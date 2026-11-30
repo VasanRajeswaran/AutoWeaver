@@ -147,20 +147,43 @@ public partial class MainWindow
     {
         // Always available (it only reads); opening a schedule from it goes through OpenScheduler's own checks.
         _lastWorkerRefresh = default; RefreshUnattendedSchedules();   // the worker's plan as it is now
-        List<BackgroundJob> active = new();
-        try { active = _unattendedWorker.GetJobs().Where(job => job.Status is BackgroundJobStatus.Running or BackgroundJobStatus.Paused).ToList(); }
+        List<BackgroundJob> active = new(), jobs = new();
+        try { jobs = _unattendedWorker.GetJobs().ToList(); active = jobs.Where(job => job.Status is BackgroundJobStatus.Running or BackgroundJobStatus.Paused).ToList(); }
         catch (Exception ex) when (ex is System.IO.IOException or System.IO.InvalidDataException or UnauthorizedAccessException or System.Text.Json.JsonException) { }
         var rows = ScheduleDiagnostics.Today(_schedules, DateTimeOffset.Now, TimeZoneInfo.Local, schedule => active.FirstOrDefault(job => job.ScheduleId == schedule.Id));
-        var menu = BuildTodayMenu(rows, OpenScheduler);
+        var menu = BuildTodayMenu(rows, OpenScheduler, ForceRunRows(jobs, ForceRunStore.LoadStatus(), DateTimeOffset.Now, TimeZoneInfo.Local));
         menu.PlacementTarget = ScheduleStatus; menu.Placement = System.Windows.Controls.Primitives.PlacementMode.Top;
         menu.IsOpen = true;
     }
 
     /// <summary>The menu itself (also built by the settings self-test): rows in time order, the next one marked, then Open Schedules.</summary>
-    internal static System.Windows.Controls.ContextMenu BuildTodayMenu(IReadOnlyList<TodayRun> rows, Action<string?> open)
+    /// <summary>Today's force runs from the jobs website (and one on hold that is not queued yet), newest last: time, workflow and state.</summary>
+    internal static IReadOnlyList<(string Text, string? ScheduleId)> ForceRunRows(IEnumerable<BackgroundJob> jobs, ForceRunStatus status, DateTimeOffset now, TimeZoneInfo zone)
+    {
+        var today = DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(now, zone).DateTime);
+        string Time(DateTimeOffset at) => TimeZoneInfo.ConvertTime(at, zone).ToString("HH:mm", System.Globalization.CultureInfo.InvariantCulture);
+        var forced = jobs.Where(job => job.IsForceRun && DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(job.CreatedAt, zone).DateTime) == today).OrderBy(job => job.CreatedAt).ToList();
+        var rows = forced.Select(job => ($"{Time(job.StartedAt ?? job.CreatedAt)}   Force · {job.WorkflowName} · " + job.Status switch
+        {
+            BackgroundJobStatus.Pending => "Waiting",
+            BackgroundJobStatus.Running => job.AttemptCount > 1 ? $"Running (attempt {job.AttemptCount})" : "Running",
+            BackgroundJobStatus.Paused => "Paused",
+            BackgroundJobStatus.Succeeded => "Done",
+            BackgroundJobStatus.Cancelled when job.AttemptCount == 0 => "Not run",
+            BackgroundJobStatus.Cancelled => "Cancelled",
+            BackgroundJobStatus.Interrupted => "Failed · AutoWeaver closed during the run",
+            _ => "Failed"
+        }, job.ForceScheduleId)).ToList();
+        // On hold before it was queued: only the saved status knows about it.
+        if (status.State is "Awaiting" or "Waiting" && status.RequestId != null && forced.All(job => job.ForceRequestId != status.RequestId) && status.StateAt is { } at)
+            rows.Add(($"{Time(at)}   Force · {status.Workflow ?? "Workflow"} · " + (status.State == "Awaiting" ? "Awaiting: " + status.Detail : "Waiting"), (string?)null));
+        return rows;
+    }
+
+    internal static System.Windows.Controls.ContextMenu BuildTodayMenu(IReadOnlyList<TodayRun> rows, Action<string?> open, IReadOnlyList<(string Text, string? ScheduleId)>? forceRuns = null)
     {
         var menu = new System.Windows.Controls.ContextMenu();
-        if (rows.Count == 0) menu.Items.Add(new System.Windows.Controls.MenuItem { Header = "No runs scheduled today", IsEnabled = false });
+        if (rows.Count == 0 && forceRuns is not { Count: > 0 }) menu.Items.Add(new System.Windows.Controls.MenuItem { Header = "No runs scheduled today", IsEnabled = false });
         foreach (var row in rows)
         {
             var text = $"{row.Time}   {row.WorkflowName} · {row.State}" + (row.Reason != null && row.State != ScheduleDiagnostics.Succeeded ? " · " + row.Reason : "");
@@ -172,6 +195,13 @@ public partial class MainWindow
             System.Windows.Automation.AutomationProperties.SetName(item, text);
             var id = row.ScheduleId;
             item.Click += (_, _) => open(id);
+            menu.Items.Add(item);
+        }
+        foreach (var (text, scheduleId) in forceRuns ?? [])
+        {
+            var item = new System.Windows.Controls.MenuItem { Header = text, ToolTip = "A force run requested from the jobs website. It does not use or move a planned run." };
+            System.Windows.Automation.AutomationProperties.SetName(item, text);
+            item.Click += (_, _) => open(scheduleId);
             menu.Items.Add(item);
         }
         menu.Items.Add(new System.Windows.Controls.Separator());

@@ -128,6 +128,10 @@ public sealed class ScheduleStore
     private static void ValidateDays(WorkflowSchedule schedule)
     {
         if (schedule.Days == null || schedule.Days.Count > 7 || schedule.Days.Any(rule => rule == null)) throw new InvalidDataException("The per-day plan is invalid.");
+        if (schedule.ErrorTimeoutMinutes is < 1 or > 120) throw new InvalidDataException("Error timeout must be 1–120 minutes.");
+        if (schedule.AddVariableDelay && (schedule.MinimumRuntimeMinutes < 1 || schedule.MaximumRuntimeMinutes < schedule.MinimumRuntimeMinutes || schedule.MaximumRuntimeMinutes > 720))
+            throw new InvalidDataException("Variable runtime must be between 1 and 720 minutes, with maximum at least minimum.");
+        ScheduleRuntime.ValidateGap(schedule);
         if (schedule.ReserveMinutes is < 0 or > 720) throw new InvalidDataException("Time reserved per run must be 0–720 minutes.");
         if (schedule.Retries is < 0 or > ScheduledRunRetry.MaximumRetries) throw new InvalidDataException($"Retries must be 0–{ScheduledRunRetry.MaximumRetries}.");
         if (schedule.Days.Count == 0) return;
@@ -139,7 +143,7 @@ public sealed class ScheduleStore
     }
 
     /// <summary>The spacing between one schedule's own runs: the larger of its minimum interval and the time reserved per run.</summary>
-    public static int EffectiveGapMinutes(WorkflowSchedule schedule) => Math.Max(schedule.MinimumGapMinutes, schedule.ReserveMinutes);
+    public static int EffectiveGapMinutes(WorkflowSchedule schedule) => Math.Max(schedule.MinimumGapMinutes, Math.Max(schedule.ReserveMinutes, schedule.AddVariableDelay ? schedule.MaximumRuntimeMinutes : 0));
 
     public static void ValidateRule(ScheduleDayRule rule, int gapMinutes)
     {

@@ -26,6 +26,8 @@ public sealed class BackgroundBrowserOptions
     /// <summary>The worker's log for this report (VPN lines included); without it the runner collects its own lines.</summary>
     public JobRunLog? ReportLog { get; set; }
     public Action? ReportFinalized { get; set; }
+    /// <summary>Force runs: the current step, sent with each live preview.</summary>
+    public Func<string?>? ReportStep { get; set; }
     public HostedModelClient? ModelClient { get; set; }
     /// <summary>AI Recovery Mode (scheduled runs only): the schedule's settings and the agent they name.</summary>
     public AiRecoverySettings? AiRecovery { get; set; }
@@ -125,7 +127,7 @@ public sealed partial class PlaywrightWorkflowRunner
                     _currentRepetition = repetition;
                     _pages.Clear(); _resolvedTargets.Clear(); _completedRunVariables.Clear();
                     await RunCoreAsync(workflow, new ReplayOptions { RepeatCount = 1, Speed = options.Speed,
-                        UseWindowsCursor = false, Variables = new(variables, StringComparer.Ordinal), ResumeAtStepId = repetition == 1 ? options.ResumeAtStepId : null }, settings, ct);
+                        UseWindowsCursor = false, TargetRuntimeSeconds = options.TargetRuntimeSeconds, ErrorObserved = options.ErrorObserved, ErrorRecovered = options.ErrorRecovered, Variables = new(variables, StringComparer.Ordinal), ResumeAtStepId = repetition == 1 ? options.ResumeAtStepId : null }, settings, ct);
                     variables.Clear();
                     foreach (var pair in _completedRunVariables) variables[pair.Key] = pair.Value;
                 }
@@ -159,8 +161,10 @@ public sealed partial class PlaywrightWorkflowRunner
         }
     }
 
+    private Action<string>? _scheduledErrorObserved;
     private async Task RunCoreAsync(Workflow workflow, ReplayOptions options, BackgroundBrowserOptions settings, CancellationToken ct)
     {
+        _scheduledErrorObserved = options.ErrorObserved;
         ct.ThrowIfCancellationRequested();
         if (!settings.ProfileSession) ValidateCapabilities(workflow); else WorkflowStore.Validate(workflow);
         if (options.RepeatCount is < 1 or > 100 || !double.IsFinite(options.Speed) || options.Speed is < .1 or > 10)
@@ -244,7 +248,7 @@ public sealed partial class PlaywrightWorkflowRunner
             IPage livePage = main;
             PrepareLogic(workflow, context, () => livePage, settings.ProxyServer, options.Speed);
             var liveScreenshots = JobReporting.StartLive(reportSettings, reportId, workflow.Name, reportStarted,
-                () => livePage.ScreenshotAsync(new() { Type = ScreenshotType.Png, Timeout = 2500 }), ct);
+                () => livePage.ScreenshotAsync(new() { Type = ScreenshotType.Png, Timeout = 2500 }), ct, settings.ReportStep);
             int reportCompletedSteps = 0;
             int? reportFailedStep = null;
             string? reportFailedAction = null;
@@ -282,6 +286,7 @@ public sealed partial class PlaywrightWorkflowRunner
                 {
                     // Randomized nests: exactly one enabled member of each nest runs in this repetition.
                     var availableNests = new AvailableNestSelection();
+                var pacer = new WorkflowPacer(options.TargetRuntimeSeconds);
                     var steps = StepNests.Plan(workflow, enabled, NestChooser, (nest, pick, members) =>
                     {
                         if (nest.ChooseAvailable) { Log?.Invoke($"{nest.Name}: will choose from available options when its question is reached."); return; }
@@ -316,7 +321,8 @@ public sealed partial class PlaywrightWorkflowRunner
                         if (step == null) break;
                         var index = Array.IndexOf(steps, step);
                         ct.ThrowIfCancellationRequested(); CheckDialogs();
-                        var following = (flow != null ? flow.Upcoming().Skip(1) : steps.Skip(index + 1)).Where(s => s.Kind != "wait").ToArray();
+                        var remainingSteps = (flow != null ? flow.Upcoming().Skip(1) : steps.Skip(index + 1)).ToArray();
+                        var following = remainingSteps.Where(s => s.Kind != "wait").ToArray();
                         _followingCheckpoint = following.FirstOrDefault() is { Kind: "navigate", Value: "checkpoint" } checkpoint
                             && checkpoint.Context.Page == step.Context.Page ? checkpoint : null;
                         _checkpointAnchor = following.Skip(_followingCheckpoint == null ? 0 : 1).FirstOrDefault(s => s.Kind is not ("move" or "scroll"));
@@ -332,6 +338,7 @@ public sealed partial class PlaywrightWorkflowRunner
                             RunCheckpoints.Save(settings.CheckpointFile, settings.CheckpointRequest, step, index, _variables, _vars);
                         if (_replacedByRecovery.Remove(step))
                         {
+                            options.ErrorRecovered?.Invoke(step.Id);
                             step.Status = "Replaced by AI Recovery";
                             Record(iteration, step, "Skipped", null, "AI Recovery already did this step's work.");
                             Log?.Invoke($"  '{step.Label}': replaced by the AI Recovery actions (its page is already shown).");
@@ -354,6 +361,7 @@ public sealed partial class PlaywrightWorkflowRunner
                             step = await availableNests.ResolveAsync(workflow, step, (members, token) => ProbeAvailableNestAsync(livePage, members, token), NestChooser, m => Log?.Invoke(m), ct);
                             steps[index] = step;
                             _stepStage = "pre-action delay";
+                            await pacer.BeforeAsync(step, remainingSteps, m => Log?.Invoke(m), ct, options.Speed);
                             // Recorded DelayMs belongs before this action, matching interactive replay and exports.
                             if (step.Kind != "wait") await Task.Delay((int)(_rhythm.BeforeAction(step.DelayMs) / options.Speed), ct);
                             await CaptureStep(step, "Before");
@@ -366,6 +374,7 @@ public sealed partial class PlaywrightWorkflowRunner
                             await ExecuteWithRecoveryAsync(workflow, livePage, step, following, api, ct, options.Speed);
                             if (step.Status is "Replaced by AI Recovery" or "Skipped after AI Recovery")
                             {
+                                options.ErrorRecovered?.Invoke(step.Id);
                                 // Not "Passed": the recorded action did not run; the report says what happened instead.
                                 Record(iteration, step, "Skipped", started, step.Status + ".");
                                 flow?.Complete(step);
@@ -383,6 +392,7 @@ public sealed partial class PlaywrightWorkflowRunner
                                 if (stop != null) throw new InvalidOperationException(Services.Observation.ConsolePolicy.Explain(stop));
                             }
                             step.Status = "Passed";
+                            options.ErrorRecovered?.Invoke(step.Id);
                             reportCompletedSteps++;
                             Record(iteration, step, "Passed", started);
                             await CaptureStep(step, "After");
@@ -403,6 +413,7 @@ public sealed partial class PlaywrightWorkflowRunner
                         }
                         catch (Exception ex)
                         {
+                            options.ErrorObserved?.Invoke(step.Id);
                             BrowserCrashGuard.Trace("bg: step failed " + ex.GetType().Name + " at " + string.Join(" / ", (ex.StackTrace ?? "").Split('\n').Take(4).Select(l => l.Trim())));   // where it failed (test traces only; no values)
                             step.Status = "Failed";
                             await CaptureStep(step, "Failed");

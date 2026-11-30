@@ -264,7 +264,7 @@ public sealed partial class ScheduleEditorWindow : Window
         for (var count = 0; count <= ScheduledRunRetry.MaximumRetries; count++) _retries.Items.Add(count);
         Field(2, "Retries if a run fails", _retries,
             "How many times a failed run starts again from step 1 straight away, with a fresh browser and VPN. 0 stops at the first failure. Default: 3.",
-            Hint($"Default {ScheduledRunRetry.DefaultRetries}. The last attempt pauses for a repair when the website has changed."), unit: "retries");
+            Hint($"Default {ScheduledRunRetry.DefaultRetries}. Recovery is bounded by the error timeout below; later runs stay enabled."), unit: "retries");
         // Stop date: the schedule runs up to and including this day, then turns itself off.
         var stopLabel = new TextBlock { Text = "End the schedule", VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 12, 0) };
         // The controls span the hint column too, so this row never widens the column the other rows line up on.
@@ -284,6 +284,7 @@ public sealed partial class ScheduleEditorWindow : Window
         _stopDate.SelectedDateChanged += (_, _) => QueueRefresh();
         panel.Children.Add(Boxed(spacing, new Thickness(16, 10, 16, 10)));
 
+        panel.Children.Add(RuntimePanel());
         panel.Children.Add(Section("4", "The week ahead"));
         var ahead = new StackPanel(); ahead.Children.Add(_timeline); ahead.Children.Add(_legend); ahead.Children.Add(_summary); ahead.Children.Add(_notes);
         panel.Children.Add(Boxed(ahead, new Thickness(12, 10, 16, 12)));
@@ -431,6 +432,7 @@ public sealed partial class ScheduleEditorWindow : Window
         if (!int.TryParse(_gap.Text.Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out var gap) || gap is < 0 or > 1440)
             throw new InvalidDataException("Minimum gap must be between 0 and 1440 minutes.");
         draft.ReserveMinutes = reserve; draft.MinimumGapMinutes = gap;
+        ReadRuntime(draft);
         draft.Retries = _retries.SelectedItem is int retries ? retries : ScheduledRunRetry.DefaultRetries;
         if (_stopOn.IsChecked == true)
         {
@@ -462,6 +464,7 @@ public sealed partial class ScheduleEditorWindow : Window
             if (_randomCount.SelectedItem is not int count) throw new InvalidDataException("Choose how many days should run each week.");
             draft.RandomDays = count; draft.RandomDaysSeed = _randomSeed;
         }
+        ScheduleRuntime.ValidateGap(draft);
         foreach (var rule in draft.Days) ScheduleStore.ValidateRule(rule, ScheduleStore.EffectiveGapMinutes(draft));
         draft.AiRecovery = ReadAiRecovery();
         return draft;

@@ -82,6 +82,9 @@ public static class SchedulePublisher
         return string.IsNullOrEmpty(schedule.PauseReason) || schedule.PauseReason == "Turned off." ? "Off" : "Paused · " + schedule.PauseReason;
     }
 
+    /// <summary>ISO 8601 with offset and milliseconds, e.g. 2026-11-29T22:10:46.123+00:00.</summary>
+    public static string GeneratedAt(DateTimeOffset at) => at.ToUniversalTime().ToString("yyyy-MM-dd'T'HH:mm:ss.fffzzz", CultureInfo.InvariantCulture);
+
     /// <summary>Fire and forget: publishes when the snapshot changed or the heartbeat is due.</summary>
     public static void Publish(IEnumerable<WorkflowSchedule> schedules, string source, bool force = false)
     {
@@ -93,7 +96,9 @@ public static class SchedulePublisher
     public static async Task<bool> PublishAsync(IReadOnlyList<WorkflowSchedule> schedules, string source, bool force = false, TimeZoneInfo? zone = null)
     {
         if (JobReporting.Suppressed) return false;
-        if (!await Gate.WaitAsync(0)) return false; // One upload at a time; the next call catches up.
+        // One upload at a time; the next call catches up. A forced send (a run just ended) waits for one in flight, which
+        // may have been built before the run's outcome was saved, so the up-to-date snapshot is the one sent last.
+        if (!await Gate.WaitAsync(force ? TimeSpan.FromSeconds(15) : TimeSpan.Zero)) return false;
         try
         {
             var settings = JobReporting.Load();
@@ -107,13 +112,19 @@ public static class SchedulePublisher
             var body = settings.PublishSchedules ? Build(schedules, now, zone ?? TimeZoneInfo.Local, source) : Hidden(source);
             var fingerprint = Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(body))) + "|" + settings.Endpoint;
             if (!force && fingerprint == _lastFingerprint && now - _lastSent < Heartbeat) return false;
-            body["generated_at"] = now.ToString("O", CultureInfo.InvariantCulture);
-            using var http = ReportRoute.CreateClient(settings.Endpoint, settings.RouteThroughVpn, TimeSpan.FromSeconds(20), out var noRoute);
+            // Between runs (no verified tunnel) the snapshot may use the normal connection: see ReportRoute.CreateControlClient.
+            using var http = ReportRoute.CreateControlClient(settings, TimeSpan.FromSeconds(20), out var noRoute);
             if (http == null) { LastStatus = "The schedule is waiting for a verified VPN connection; it is never sent over the normal connection."; return false; }
+            // When this snapshot was built, to the millisecond: the server keeps the copy with the newest generated_at and
+            // ignores an older one (a delayed retry). Never the time the day's plan was made.
+            body["generated_at"] = GeneratedAt(now);
             using var request = new HttpRequestMessage(HttpMethod.Post, settings.Endpoint + "?action=schedule")
             { Content = new StringContent(JsonSerializer.Serialize(body), Encoding.UTF8, "application/json") };
             request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", key);
             using var response = await http.SendAsync(request);
+            var answer = response.IsSuccessStatusCode ? null : await response.Content.ReadAsStringAsync();
+            ServerCallLog.Write("schedule", null, (int)response.StatusCode, "generated_at " + body["generated_at"]
+                + (answer == null ? "" : "  " + System.Text.RegularExpressions.Regex.Replace(answer, @"\s+", " ").Trim()));
             if (!response.IsSuccessStatusCode)
             {
                 LastStatus = $"Schedule upload returned HTTP {(int)response.StatusCode}.";

@@ -40,6 +40,21 @@ public partial class MainWindow
         Check("available nests do not choose or consume rotation during planning", pickedEarly == 0);
         var reloaded = JsonSerializer.Deserialize<Workflow>(JsonSerializer.Serialize(sample))!;
         Check("available setting survives serialization", reloaded.Nests.Single().ChooseAvailable);
+        Check("Variable nesting alias loads", JsonSerializer.Deserialize<StepNest>("{\"VariableNesting\":true}")!.ChooseAvailable);
+        var individual = Make("normal"); individual.Nests[0].ChooseAvailable = false;
+        individual.Steps[0].VariableNesting = true;
+        Check("individual setting survives serialization", JsonSerializer.Deserialize<Workflow>(JsonSerializer.Serialize(individual))!.Steps[0].VariableNesting);
+        var fallback = await new AvailableNestSelection().ResolveAsync(individual, individual.Steps[0],
+            (_, _) => Task.FromResult(new AvailableNestSelection.Probe[] { new("none", "", false), new("none", "", false), new("unique", "#cedar", true) }),
+            (_, _, _) => 0, null, ct);
+        Check("individual missing option falls back", fallback == individual.Steps[2] && individual.Steps[0].Status == "Skipped: option unavailable");
+        var preserved = await new AvailableNestSelection().ResolveAsync(individual, individual.Steps[0],
+            (_, _) => Task.FromResult(new AvailableNestSelection.Probe[] { new("unique", "#alpine", true), new("none", "", false), new("unique", "#cedar", true) }),
+            (_, _, _) => throw new Exception("An available individual choice must be preserved"), null, ct);
+        Check("individual available choice is retained", preserved == individual.Steps[0]);
+        individual.Steps[0].VariableNesting = false;
+        Check("unmarked steps do not probe or change selection", await new AvailableNestSelection().ResolveAsync(individual, individual.Steps[0],
+            (_, _) => throw new Exception("Unmarked steps must not probe"), (_, _, _) => 0, null, ct) == individual.Steps[0]);
         var session = new AvailableNestSelection(); var probes = 0; var choices = 0;
         Task<AvailableNestSelection.Probe[]> Probe(IReadOnlyList<WorkflowStep> _, CancellationToken token)
         { probes++; return Task.FromResult(new[] { new AvailableNestSelection.Probe("none", "", false), new("unique", "#disabled", false), new("unique", "#cedar", true) }); }
@@ -61,6 +76,13 @@ public partial class MainWindow
             await Task.Delay(150, ct); window.UpdateLayout();
             var header = FindVisuals<System.Windows.Controls.Button>(window.StepsList).FirstOrDefault(b => b.Name == "NestHeaderRow" && b.IsVisible);
             Check("nest header retains current compact layout", header != null && header.ActualHeight <= 25);
+            window.PrepareVariableNestingMenu(header!);
+            window.VariableNestingMenu_Opened(window.StepsList.ContextMenu, new RoutedEventArgs());
+            Check("header menu reflects inherited setting", window.VariableNestingMenu.IsEnabled && window.VariableNestingMenu.IsChecked);
+            window.VariableNestingMenu.IsChecked = false;
+            window.VariableNesting_Click(window.VariableNestingMenu, new RoutedEventArgs());
+            Check("header menu changes entire nest", !sample.Nests[0].ChooseAvailable && window._dirty);
+            sample.Nests[0].ChooseAvailable = true;
             var badge = FindVisuals<System.Windows.Controls.Border>(window.StepsList).FirstOrDefault(b => b.Name == "ApiBadge" && b.IsVisible);
             var status = FindVisuals<System.Windows.Controls.TextBlock>(window.StepsList).FirstOrDefault(b => b.Text == "Passed" && b.IsVisible);
             Check("API badge precedes status text", badge != null && status != null && badge.TransformToAncestor(window.StepsList).Transform(new()).X < status.TransformToAncestor(window.StepsList).Transform(new()).X);
@@ -123,17 +145,20 @@ public partial class MainWindow
                 """);
             Check("Studio varies landing points and rejects an obstructed aim", aimCheck == "true");
             foreach (var engine in new[] { "WebView2", "Patchright" })
-                foreach (var mode in new[] { "normal", "delayed", "none", "ambiguous", "wrong-question", "frame", "condition", "repeat" })
+                foreach (var mode in new[] { "normal", "delayed", "none", "ambiguous", "wrong-question", "frame", "condition", "repeat", "individual", "paced" })
                 {
-                    var flow = Make(mode); var fail = mode is "none" or "ambiguous" or "wrong-question";
+                    var flow = Make(mode is "individual" or "paced" ? "normal" : mode); var fail = mode is "none" or "ambiguous" or "wrong-question";
+                    if (mode == "individual") { flow.Nests[0].ChooseAvailable = false; foreach (var s in flow.Steps.Where(s => s.NestId != "")) s.VariableNesting = true; }
                     Exception? error = null;
+                    var runtime = Stopwatch.StartNew();
                     try
                     {
-                        var options = new ReplayOptions { UseWindowsCursor = false, Speed = 5, RepeatCount = mode == "repeat" ? 2 : 1 };
+                        var options = new ReplayOptions { UseWindowsCursor = false, Speed = 5, TargetRuntimeSeconds = mode == "paced" ? 3 : 0, RepeatCount = mode == "repeat" ? 2 : 1 };
                         if (engine == "WebView2") { await window._engine.NavigateAsync(flow.StartUrl); await window._engine.ReplayAsync(flow, options, ct); }
                         else await new PlaywrightWorkflowRunner().RunAsync(flow, options, new() { ProfileDirectory = Path.Combine(TestIsolation.Root!, "available-" + mode), ArtifactsDirectory = Path.Combine(TestIsolation.Root!, "available-evidence-" + mode), ProxyServer = gateway.ProxyUri, Headless = true }, ct);
                     }
                     catch (Exception ex) when (!ct.IsCancellationRequested) { error = ex; }
+                    if (mode == "paced") Check(engine + " pacing is applied independently of playback speed", runtime.Elapsed.TotalSeconds >= 3 && error == null);
                     Check(engine + " " + mode, fail ? error != null && (error.Message.Contains("nest", StringComparison.OrdinalIgnoreCase) || error.Message.Contains("question", StringComparison.OrdinalIgnoreCase)) : error == null, error?.Message ?? "strictly selected Cedar; one click per repetition");
                 }
         }

@@ -83,6 +83,8 @@ public static class ScheduleDiagnostics
             return (date == today ? "today" : date == today.AddDays(1) ? "tomorrow" : local.ToString("ddd d MMM", CultureInfo.InvariantCulture)) + " " + local.ToString("HH:mm", CultureInfo.InvariantCulture);
         }
         lines.Add(("Settings", ScheduleText.Summary(schedule) + $" · retries {ScheduledRunRetry.RetriesOf(schedule)}"));
+        if (schedule.AddVariableDelay) lines.Add(("Runtime target", $"{schedule.MinimumRuntimeMinutes}–{schedule.MaximumRuntimeMinutes} minutes, randomized per run; finish times are approximate"));
+        lines.Add(("Error recovery limit", $"{schedule.ErrorTimeoutMinutes} minutes; later runs remain enabled after a failure"));
         lines.Add(("Revision", schedule.Revision == 0 ? "not yet saved by the Server Worker" : $"{schedule.Revision}" + (schedule.RevisedAt is { } saved ? $", saved {When(saved)}" : "")));
         var pending = schedule.Enabled ? schedule.Slots.Where(slot => slot.Status == ScheduledRunStatus.Pending && slot.Revision == schedule.Revision).OrderBy(slot => slot.DueAt).ToList() : [];
         lines.Add(("Next run", !schedule.Enabled ? "none: the schedule is off" + (schedule.NeedsReview ? " (paused for review)" : "")

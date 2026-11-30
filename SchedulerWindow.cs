@@ -337,6 +337,10 @@ public sealed class SchedulerWindow : Window
         line.Children.Add(new TextBlock { Text = sub, Foreground = MutedBrush, FontSize = 12.5, Margin = new Thickness(10, 0, 0, 4), VerticalAlignment = VerticalAlignment.Bottom, TextTrimming = TextTrimming.CharacterEllipsis });
         top.Children.Add(line);
         _hero.Children.Add(top);
+        var estimatedSlot = running?.Slots.FirstOrDefault(s => s.Status == ScheduledRunStatus.Running) ?? next?.Run;
+        var estimatedSchedule = running ?? next?.Schedule;
+        if (estimatedSchedule != null && estimatedSlot != null && ScheduleRuntime.EstimatedFinish(estimatedSchedule, estimatedSlot.DueAt, estimatedSlot.StartedAt) is { } targetFinish)
+            _hero.Children.Add(UiTheme.Help("Estimated finish " + TimeZoneInfo.ConvertTime(targetFinish, zone).ToString("ddd HH:mm", CultureInfo.InvariantCulture) + " · approximate"));
         if (who != null)
         {
             var name = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 6, 0, 0) };
@@ -394,6 +398,9 @@ public sealed class SchedulerWindow : Window
                 if (row.At == null) { dot.BorderBrush = color; dot.BorderThickness = new Thickness(1.5); } else dot.Background = color;
                 Grid.SetColumn(dot, 1); line.Children.Add(dot);
                 var name = new TextBlock { Text = ScheduleText.Name(row.Day.Schedule, _host.Schedules), FontSize = 12.5, Foreground = done ? MutedBrush : TextBrush, TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center };
+                if (!done && row.At is { } due && ScheduleRuntime.EstimatedFinish(row.Day.Schedule, due,
+                    row.Day.Schedule.Slots.FirstOrDefault(slot => slot.DueAt == due)?.StartedAt) is { } finish)
+                    name.Text += "\nEstimated finish " + TimeZoneInfo.ConvertTime(finish, zone).ToString("ddd HH:mm", CultureInfo.InvariantCulture);
                 Grid.SetColumn(name, 2); line.Children.Add(name);
                 var state = row.At == null ? (row.Text, MutedBrush)
                     : row.Status == ScheduledRunStatus.Running && _host.ActiveRun(row.Day.Schedule)?.Status == BackgroundJobStatus.Paused ? ("Paused", Warning)

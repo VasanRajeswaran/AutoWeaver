@@ -69,6 +69,15 @@ public static class ReportRoute
         return new HttpClient(handler, disposeHandler: true) { Timeout = timeout };
     }
 
+    /// <summary>
+    /// The client for the website's control calls: force_claim, force_hold, force_complete and the schedule snapshot.
+    /// A verified tunnel is used whenever one is up. With none (between runs) they use the normal connection when
+    /// <see cref="JobReportSettings.ControlOverNormalConnection"/> is on; otherwise they wait like reports do.
+    /// These calls carry no run data: no screenshots, steps, logs, values or VPN details.
+    /// </summary>
+    public static HttpClient? CreateControlClient(JobReportSettings settings, TimeSpan timeout, out string reason) =>
+        CreateClient(settings.Endpoint, settings.RouteThroughVpn && !(settings.ControlOverNormalConnection && Current == null), timeout, out reason);
+
     private sealed class Lease(BrowserVpnSession vpn, BrowserProxyGateway gateway) : IDisposable
     {
         public BrowserVpnSession Vpn { get; } = vpn;

@@ -24,6 +24,8 @@ public sealed class BackgroundJob
     public int AttemptCount { get; set; }
     /// <summary>Scheduled runs: the initial attempt plus the schedule's retries, fixed when the run is claimed. 0 = default (4).</summary>
     public int MaxAttempts { get; set; }
+    public double TargetRuntimeSeconds { get; set; }
+    public int ErrorTimeoutMinutes { get; set; } = 15;
     /// <summary>A note about the planned time (for example a daylight-saving adjustment), logged when the run starts.</summary>
     public string? Note { get; set; }
     [JsonIgnore] public string StepDisplay => StepIndex < 0 ? "—" : $"{StepIndex + 1}/{StepTotal}";
@@ -37,6 +39,14 @@ public sealed class BackgroundJob
     public string? ScheduledRunId { get; set; }
     /// <summary>The schedule revision that claimed this run (0.20.6). A queued job from an older revision never starts.</summary>
     public int ScheduleRevision { get; set; }
+    /// <summary>
+    /// A force run from the jobs website: the request it answers (fr_ + 16 hex). Such a job runs one schedule's workflow
+    /// once, with that schedule's request, browser profile and retry count, and never takes or moves a planned run, so
+    /// <see cref="ScheduleId"/> stays null and <see cref="ForceScheduleId"/> names the schedule.
+    /// </summary>
+    public string? ForceRequestId { get; set; }
+    public string? ForceScheduleId { get; set; }
+    [JsonIgnore] public bool IsForceRun => ForceRequestId != null;
 }
 
 public sealed class BackgroundWorkerStatus

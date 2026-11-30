@@ -35,6 +35,8 @@ public partial class MainWindow
         scheduledAttempts = ScheduledRunRetry.Normalize(scheduledAttempts);
         var initialVariables = new Dictionary<string, string>(options.Variables, StringComparer.Ordinal);
         var stop = _runCancellation!.Token;
+        using var errorDeadline = scheduled ? new ErrorRecoveryDeadline(_runCancellation, _activeSchedule?.ErrorTimeoutMinutes ?? 15) : null;
+        if (errorDeadline != null) { options.ErrorObserved = errorDeadline.Observe; options.ErrorRecovered = errorDeadline.Recovered; }
         var stopKeys = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromMilliseconds(40) };
         stopKeys.Tick += (_, _) =>
         {
@@ -58,7 +60,7 @@ public partial class MainWindow
                     // Earlier attempts retry by themselves in case a page was only slow. The last one pauses for
                     // a repair, and gives up after a while so an unattended machine does not block other schedules.
                     options.PauseForRepair = attemptNumber >= scheduledAttempts && !RunSelfTestOnLoad;
-                    options.RepairAcknowledgeTimeout = TimeSpan.FromMinutes(30);
+                    options.RepairAcknowledgeTimeout = TimeSpan.FromMinutes(_activeSchedule?.ErrorTimeoutMinutes ?? 15);
                 }
                 try
                 {
@@ -75,12 +77,14 @@ public partial class MainWindow
                             token.ThrowIfCancellationRequested();
                             _engine.ReleaseWorkflowTraffic();
                         });
+                        errorDeadline?.Recovered("");
                         token.ThrowIfCancellationRequested();
                     });
                     return false;
                 }
                 catch (Exception ex) when (scheduled && !outerToken.IsCancellationRequested && !_closing)
                 {
+                    errorDeadline?.Observe();
                     if (guard?.Lost == true)
                     {
                         _runConnectionLost = true;
@@ -132,6 +136,7 @@ public partial class MainWindow
             else
                 await VpnWorkflowRecovery.RunAsync(Attempt, Reset, stop);
         }
+        catch (OperationCanceledException) when (errorDeadline?.Expired == true) { throw new TimeoutException(errorDeadline.Message); }
         finally { stopKeys.Stop(); initialVariables.Clear(); }
     }
 
@@ -318,7 +323,7 @@ public partial class MainWindow
             // before it closes. Anything not sent waits for the next verified tunnel, never the normal connection.
             if (ReportRoute.Current != null && !_runConnectionLost)
             {
-                try { await JobReporting.FlushAsync(wait: true).WaitAsync(TimeSpan.FromSeconds(20)); } catch (Exception) { }
+                try { await JobReporting.DrainBeforeDisconnectAsync(); } catch (Exception) { }
                 try { await SchedulePublisher.PublishAsync(_schedules.ToList(), "studio", force: true).WaitAsync(TimeSpan.FromSeconds(10)); } catch (Exception) { }
             }
             if (_runAutoIdentity)

@@ -499,7 +499,7 @@ public sealed class RandomDailyScheduler
             ?? throw new InvalidOperationException("The scheduled run was not found.");
         if (slot.Status != ScheduledRunStatus.Running) throw new InvalidOperationException("Only a running scheduled claim can be completed.");
         Finish(slot, status, now, message);
-        if (status != ScheduledRunStatus.Succeeded) Pause(schedule, message ?? "A scheduled run did not finish successfully. Review it before resuming.", now);
+        if (status is ScheduledRunStatus.Interrupted or ScheduledRunStatus.Cancelled) Pause(schedule, message ?? "A scheduled run did not finish successfully. Review it before resuming.", now);
     }
 
     public void Pause(WorkflowSchedule schedule, string reason, DateTimeOffset now)

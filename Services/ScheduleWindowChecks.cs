@@ -80,7 +80,8 @@ public static class ScheduleWindowChecks
         planner.EnsurePlan(failed, morning);
         var claimed = planner.ClaimDue(failed, failed.Slots[0].DueAt)!;
         planner.Complete(failed, claimed.Id, ScheduledRunStatus.Failed, failed.Slots[0].DueAt.AddMinutes(1), "Run failed; review the run log.");
-        Check(!failed.Enabled && failed.NeedsReview, "A failed run did not pause its schedule for review.");
+        Check(failed.Enabled && !failed.NeedsReview, "A failed run blocked later scheduled runs.");
+        planner.Pause(failed, "Explicit pause for review", failed.Slots[0].DueAt.AddMinutes(1));
         var reviewer = new ScheduleEditorWindow([new ScheduleWorkflow(flow.Id, flow.Name)], failed, [], () => null) { ShowActivated = false, ShowInTaskbar = false, WindowStartupLocation = WindowStartupLocation.Manual, Left = -19000, Top = -19000 };
         reviewer.Show(); await reviewer.Dispatcher.InvokeAsync(() => { }, DispatcherPriority.ContextIdle);
         var enabledBox = (System.Windows.Controls.CheckBox)reviewer.GetType().GetField("_enabled", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!.GetValue(reviewer)!;
@@ -158,6 +159,7 @@ public static class ScheduleWindowChecks
             var a = Weekly(orders, 15, true, week.Select(day => Fixed(day, "07:30", "12:15", "21:00")).ToArray());
             planner.EnsurePlan(a, now);
             var b = Weekly(survey, 20, true, week.Take(5).Select(day => Random(day, 3, 6, "09:00", "20:00")).Concat([Random(DayOfWeek.Saturday, 1, 2, "11:00", "15:00")]).ToArray());
+            b.AddVariableDelay = true; b.MinimumRuntimeMinutes = 3; b.MaximumRuntimeMinutes = 10; b.RuntimeGapMinutes = .5; b.ErrorTimeoutMinutes = 15;
             planner.EnsurePlan(b, now, date => ScheduleConflicts.Reserved([a], date, planner.TimeZone));
             var c = Weekly(report, 30, false, Fixed(DayOfWeek.Friday, "17:00"));
             c.PauseReason = RepairPlanner.WebsiteChangedMessage + " Repair the workflow here, then turn the schedule back on.";
@@ -167,6 +169,8 @@ public static class ScheduleWindowChecks
             var editor = new ScheduleEditorWindow([new ScheduleWorkflow(survey.Id, survey.Name)], b, [a, c], () => null) { ShowActivated = false, ShowInTaskbar = false, WindowStartupLocation = WindowStartupLocation.Manual, Left = -19000, Top = -19000 };
             editor.Show(); await editor.Dispatcher.InvokeAsync(() => { }, DispatcherPriority.ContextIdle);
             var result = editor.BuildResult(now);
+            Check(result.AddVariableDelay && result.MinimumRuntimeMinutes == 3 && result.MaximumRuntimeMinutes == 10 && result.RuntimeGapMinutes == .5 && result.ErrorTimeoutMinutes == 15,
+                "Runtime controls did not round-trip their saved settings.");
             Check(result.WorkflowId == survey.Id && result.Days.Count == 6 && result.ReserveMinutes == 20 && result.Recurrence == "weekly", "The editor lost settings on load.");
             Check(result.Days.Single(r => r.Day == DayOfWeek.Saturday) is { RunsMin: 1, RunsMax: 2, StartTime: "11:00", EndTime: "15:00" }, "Saturday's own plan was not kept.");
             Check(result.Days.Where(r => r.Day != DayOfWeek.Saturday).All(r => r is { RunsMin: 3, RunsMax: 6, StartTime: "09:00", EndTime: "20:00" }), "Weekday plans changed.");

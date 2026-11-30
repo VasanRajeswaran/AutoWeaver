@@ -16,7 +16,7 @@ public static class ScheduleConflicts
     /// <summary>Used for schedules that never set their own reserved time.</summary>
     public const int DefaultReserveMinutes = 10;
 
-    public static int ReserveOf(WorkflowSchedule schedule) => schedule.ReserveMinutes > 0 ? schedule.ReserveMinutes : DefaultReserveMinutes;
+    public static int ReserveOf(WorkflowSchedule schedule) => Math.Max(schedule.ReserveMinutes > 0 ? schedule.ReserveMinutes : DefaultReserveMinutes, schedule.AddVariableDelay ? schedule.MaximumRuntimeMinutes : 0);
 
     /// <summary>
     /// The time other enabled schedules hold on <paramref name="date"/>: their planned runs when that day is
@@ -102,7 +102,7 @@ public static class SchedulePlanKey
             : Enumerable.Range(0, 7).Select(offset => schedule.TickedRuleFor(monday.AddDays(offset))).ToArray();
         return System.Text.Json.JsonSerializer.Serialize(new
         {
-            Recurrence = schedule.Recurrence == "date" ? "date" : "weekly", schedule.RandomDays, RandomSeed = schedule.RandomDays == null ? 0 : schedule.RandomDaysSeed, schedule.SpecificDate, schedule.MinimumGapMinutes, schedule.ReserveMinutes, schedule.EndDate, schedule.RunSkippedTimesAfterClockChange,
+            Recurrence = schedule.Recurrence == "date" ? "date" : "weekly", schedule.RandomDays, RandomSeed = schedule.RandomDays == null ? 0 : schedule.RandomDaysSeed, schedule.SpecificDate, schedule.MinimumGapMinutes, schedule.ReserveMinutes, schedule.AddVariableDelay, schedule.MinimumRuntimeMinutes, schedule.MaximumRuntimeMinutes, schedule.RuntimeGapMinutes, schedule.EndDate, schedule.RunSkippedTimesAfterClockChange,
             Days = days.Select(rule => rule == null ? null : new { rule.Mode, Min = rule.Mode == "fixed" ? 0 : rule.RunsMin, Max = rule.Mode == "fixed" ? 0 : rule.RunsMax,
                 Start = rule.Mode == "fixed" ? "" : rule.StartTime, End = rule.Mode == "fixed" ? "" : rule.EndTime, Times = rule.Mode == "fixed" ? string.Join(",", rule.FixedTimes) : "" })
         });
