@@ -35,7 +35,7 @@ public partial class MainWindow
         controller.StateChanged += state =>
         {
             if (_closing) return;
-            _ = _engine.SetRunHintAsync(controller.RunActive);
+            _ = _engine.SetRunHintAsync(controller.RunActive || _engine.IsRecording);
             UpdateControls();
         };
         return controller;
@@ -43,6 +43,7 @@ public partial class MainWindow
 
     private void InitializeExecutionControl()
     {
+        InitializeNestShortcut();
         var hint = new RunShortcutHint(this, BrowserHost, () => _browserSettings.ShowRunShortcutHint);
         _engine.RunHintChanged += hint.SetVisible;
         Closed += (_, _) => { _engine.RunHintChanged -= hint.SetVisible; hint.Dispose(); };
@@ -68,7 +69,13 @@ public partial class MainWindow
         // The next step started: an edit of the step before (made through its draft) is applied now.
         _engine.Progress += _ => ApplyRunningDraftIfDone();
         SourceInitialized += (_, _) => _windowHandle = new System.Windows.Interop.WindowInteropHelper(this).Handle;
-        Closed += (_, _) => StopHotkeys();
+        Closed += (_, _) =>
+        {
+            StopHotkeys();
+            _hotkeyTimer?.Dispose();
+            _hotkeyTimer = null;
+            DetachWorkflowObservers();
+        };
     }
 
     /// <summary>Every pause and resume source: the same command, the same state machine.</summary>

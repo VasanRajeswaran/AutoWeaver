@@ -1,0 +1,32 @@
+AutoWeaver 0.23.7 - recipe boundaries and rejection diagnostics
+8 December 2026
+
+Scope
+Generic local fixture investigation only. Med.awflow and the live site were not modified or replayed in this work. This release fixes locally reproduced boundary cases; it does not establish which rejection condition occurred in the earlier live-page run.
+
+Reproduction and fix
+A three-input local form has one valid, explicit saved page ID, no document IDs, and a legacy Submit fingerprint on its first action. The old index split the page after that action. The first fragment had only one semantic anchor; the remaining fragment omitted a required top field. No candidate was eligible. The new rule gives the shared saved page identity precedence over the inferred submission boundary. Explicit navigation, changed page IDs, changed documents and changed origins still create boundaries. A second fix prevents disabled actions from introducing execution boundaries.
+
+The actual-browser fixture uses Top/Middle/Bottom fields, no submit handler that sends data, no API endpoints and no real-site data. Studio and Background run the production inventory, target probes, coordinator and action-boundary revalidation. The test verifies continuation at index zero and that matching itself leaves every field untouched. Missing top-field coverage and missing semantic targets remain refused with distinct reasons. Existing local playback regression covers actual fill/click execution, required controls, retained API values and side-recipe return behavior; its POST counters are on a loopback fixture only.
+
+Diagnostics
+Each considered page rejection identifies the recipe name/version, recorded page step range, and the failing step where known. Reason codes include target-not-unique, insufficient-anchors, insufficient-live-anchors, not-editable, nest-unavailable, required-uncovered, prefix-changed, prefix-unaccounted, page-complete, entry-unavailable, would-repeat, unresolved-variables, branch-context, side-signature, already-attempted and return-before-parent.
+There are at most 64 detailed rejection lines per recovery attempt, followed by aggregate counts for every reason and the number of suppressed lines. Names are length-bounded and control characters removed. Diagnostics do not add selectors, endpoint URLs, field values or API responses. A missing/ambiguous target is reported as such because the probe's uniqueness result does not distinguish those cases. These diagnostics explain rejection; they do not relax it.
+
+Test provenance
+The initial local fixture accidentally used a non-GUID page ID, which the model correctly discarded. That invalid-fixture failure is retained in artifacts and is not counted as proof. After correcting the fixture, both actual browsers passed. In a separate source copy, removing only the shared-page override caused the corrected Studio fixture to fail again with the two expected rejection reasons. That isolated source copy was restored; production source was never mutated.
+
+Packaging
+Self-contained .NET Windows x64 release folder, no ZIP. Existing UI/source changes and workflow files are preserved. Exact results and source hashes accompany the release in Verification.
+
+Regression interruption
+The first broad playback attempt exited with code 1 after about 196 seconds, without an assertion failure or terminal exception in its report. Its partial log and result are retained as interrupted evidence. No matching Windows Application Error/.NET crash event was found in the queried interval. A rerun captures stdout/stderr as well. The cause of the first termination is unconfirmed; it is not counted as a pass.
+
+Completed assertion suites
+The exact release assembly passed 106 browser inventory/probe assertions, 75 coordinator assertions, 123 playback assertions, 80 storage assertions and 28 remote scheduler assertions (412 total). The playback rerun completed successfully in 437.62 seconds. All completed suite exit codes were zero; the earlier incomplete playback process remains separately recorded. No production code was changed between the interrupted run and the rerun.
+
+Final dense-catalog check
+Both engines passed 100 matches and fresh action-boundary checks against 5,000 recipes with 12 anchors each. Studio median 763.4 ms, maximum 1,367.3 ms; Background median 1,470.8 ms, maximum 1,866.9 ms. The recovery deadline was not increased. No owned browser processes remained after cleanup. This is a short stress regression, not a new multi-hour endurance run. Performance varies with host/browser load; no fixed latency or memory ceiling is promised. Exact sampled memory metrics are in summary.json.
+
+Source and release verification
+All source hashes matched the snapshot taken before the completed tests. AutoWeaver.dll SHA-256: 22fe200ca593c11d86f3d0da36125230c2ef901cdbd12ef08c9e20a50e238a1f

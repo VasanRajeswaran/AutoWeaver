@@ -9,7 +9,10 @@ public enum StepRunState { Pending, Running, Completed, Failed, Skipped, Cancell
 public sealed record StepRunEvent(int Iteration, string StepId, int Number, string Label, string Kind, StepRunState State, DateTimeOffset At, string Note = "");
 
 /// <summary>A step deleted while the run was going: where it was, and what it had done in that repetition.</summary>
-public sealed record DeletedRunStep(WorkflowStep Step, int Number, StepRunState LastState, int Iteration);
+public sealed record DeletedRunStep(WorkflowStep Step, int Number, StepRunState LastState, int Iteration)
+{
+    internal string? RecipeRevision { get; init; }
+}
 
 /// <summary>The result of deleting steps while a workflow runs.</summary>
 public sealed record StepDeletion(IReadOnlyList<WorkflowStep> Deleted, WorkflowStep? KeptRunning, string? Refusal, bool DeferredRunning = false)
@@ -53,7 +56,17 @@ public sealed class LiveRunQueue
 {
     public const int HistoryLimit = 5000;
     private readonly object _gate = new();
-    private readonly HashSet<string> _deleted = new(StringComparer.OrdinalIgnoreCase);
+    private HashSet<string> _deleted = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, HashSet<string>> _recipeDeletions = new(StringComparer.Ordinal);
+
+    private string? _recipeRevision;
+    private void SelectDeletionHistory(string revision)
+    {
+        _recipeRevision = revision;
+        if (!_recipeDeletions.TryGetValue(revision, out var deleted))
+            _recipeDeletions.Add(revision, deleted = _recipeDeletions.Count == 0 ? _deleted : new(StringComparer.OrdinalIgnoreCase));
+        _deleted = deleted;
+    }
     private readonly Dictionary<string, StepRunState> _states = new(StringComparer.OrdinalIgnoreCase);
     private readonly List<StepRunEvent> _history = new();
     private readonly List<DeletedRunStep> _deletedSteps = new();
@@ -90,12 +103,15 @@ public sealed class LiveRunQueue
     internal static string Name(WorkflowStep step) => step.Sensitive ? "Sensitive field" : step.Label.Length > 60 ? step.Label[..57] + "…" : step.Label;
 
     /// <summary>A new repetition: nothing completed yet. Returns its (empty) nest choices, which the runner fills.</summary>
-    public Dictionary<string, string> BeginIteration(int iteration)
+    public Dictionary<string, string> BeginIteration(int iteration) => BeginIteration(iteration, null);
+
+    internal Dictionary<string, string> BeginIteration(int iteration, Recipes.RecipeRecoveryCoordinator? recipes)
     {
         lock (_gate)
         {
             Iteration = iteration; Completed.Clear(); _states.Clear(); _behind.Clear(); _finished.Clear(); Flow = null; _running = null; _afterLateFlowStep = null; _lastDone = null;
-            return _choices = new Dictionary<string, string>();
+            if (recipes != null) SelectDeletionHistory(recipes.Current.RevisionId);
+            return _choices = recipes?.CurrentPlan.Choices ?? new Dictionary<string, string>();
         }
     }
 
@@ -214,6 +230,31 @@ public sealed class LiveRunQueue
 
     /// <summary>Behind the run in this repetition without having run in it (placed in front of a step that already ran).</summary>
     public bool IsBehind(WorkflowStep step) { lock (_gate) return _behind.Contains(step.Id); }
+    internal Dictionary<string, string> ChoicesForRecipe => _choices;
+
+    internal void ContinueRecipe(Recipes.RecipeContinuation continuation, Recipes.RecipeRecoveryCoordinator.NestPlan plan)
+    {
+        lock (_gate)
+        {
+            if (_running != null) throw new InvalidOperationException("A recipe switch requires a completed action boundary.");
+            continuation.Version.Recording.ApplyTo(Workflow);
+            SelectDeletionHistory(continuation.Version.RevisionId);
+            _choices = plan.Choices;
+            _states.Clear(); Completed.Clear(); _finished.Clear(); _behind.Clear();
+            _lastDone = null; Flow = null; _afterLateFlowStep = null;
+            var resume = Workflow.Steps[continuation.Index];
+            // A nest is a single plan slot. Its selected member may precede the
+            // interrupted member in raw order and must not be marked behind.
+            foreach (var step in Workflow.Steps.Take(continuation.Index))
+                if (resume.NestId.Length == 0 || step.NestId != resume.NestId) _behind.Add(step.Id);
+            StepNests.Plan(Workflow, Workflow.Steps, retained: _choices, chosen: (nest, pick, members) =>
+            {
+                if (nest.ChooseAvailable) return;
+                foreach (var other in members)
+                    if (other != pick) other.Status = "Not chosen this run";
+            });
+        }
+    }
 
     /// <summary>The steps this repetition runs, in their live order: enabled, the chosen member of each nest, never a deleted step.</summary>
     public IReadOnlyList<WorkflowStep> Plan()
@@ -404,7 +445,7 @@ public sealed class LiveRunQueue
                 if (number == 0 || _deleted.Contains(step.Id)) continue;
                 var last = _states.GetValueOrDefault(step.Id, StepRunState.Pending);
                 _deleted.Add(step.Id);
-                _deletedSteps.Add(new(step, number, last, Iteration));
+                _deletedSteps.Add(new(step, number, last, Iteration) { RecipeRevision = _recipeRevision });
                 // A step deleted before it ran is cancelled. One that already ran keeps its result entries in History
                 // untouched (no second entry: History lists what happened, once); DeletedDuringRun notes the deletion.
                 if (last == StepRunState.Pending) Set(step, StepRunState.Cancelled, "Deleted from the workflow during the run.");

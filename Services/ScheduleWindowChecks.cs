@@ -121,10 +121,33 @@ public static class ScheduleWindowChecks
             resume.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
             await hub.Dispatcher.InvokeAsync(() => { }, DispatcherPriority.ContextIdle);
             Check(host.Messages.Contains("resume " + host.Active.Id) && ButtonWith(hub, "Pause") != null && ButtonWith(hub, "Resume") == null, "Resume did not reach the run, or the card did not show it running again.");
+            host.Active.StepIndex=5;
+            hub.Render(false);
+            hub.UpdateLayout();
+            Check(Tree(hub).OfType<System.Windows.Controls.TextBlock>().Any(t=>t.Text.Contains("step 6 of 9")), "A progress-only change was lost on refresh.");
+            var pause=ButtonWith(hub,"Pause");
+            var timer=System.Diagnostics.Stopwatch.StartNew();
+            var before=GC.GetAllocatedBytesForCurrentThread();
+            for (int i=0;i<100;i++) hub.Render(false);
+            var allocated=GC.GetAllocatedBytesForCurrentThread()-before;
+            timer.Stop();
+            Check(pause!=null && pause==ButtonWith(hub,"Pause"),"Idle refresh replaced the active run buttons.");
+            File.WriteAllText(Path.Combine(output,"scheduler-refresh.txt"),$"100 unchanged scheduler polls: {timer.Elapsed.TotalMilliseconds:F2} ms, {allocated/100} UI thread bytes per poll.");
             ButtonWith(hub, "Pause")!.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
             await hub.Dispatcher.InvokeAsync(() => { }, DispatcherPriority.ContextIdle);
             Check(host.Messages.Contains("pause " + host.Active.Id) && Tree(hub).OfType<System.Windows.Controls.TextBlock>().Any(block => block.Text == "Pausing after the current step."),
                 "Pause did not reach the run, or the card did not say it pauses after the current step.");
+            host.Active=null;
+            var target=running.Slots[0];
+            target.Status=ScheduledRunStatus.Pending;
+            target.StartedAt=null;
+            hub.Render(true,target.DueAt.AddSeconds(-1));
+            hub.UpdateLayout();
+            int DueLabels()=>Tree(hub).OfType<System.Windows.Controls.TextBlock>().Count(t=>t.Text=="Due");
+            int prior=DueLabels();
+            hub.Render(false,target.DueAt);
+            hub.UpdateLayout();
+            Check(DueLabels()==prior+1,"A pending slot did not become due when its scheduled time passed.");
             var labels = Tree(hub).OfType<System.Windows.Controls.Button>().SelectMany(button => Tree(button).OfType<System.Windows.Controls.TextBlock>()).Select(block => block.Text).ToList();
             Check(labels.All(text => !text.EndsWith("…", StringComparison.Ordinal) && !text.EndsWith("...", StringComparison.Ordinal)), "A button ends in an ellipsis.");
         }

@@ -60,7 +60,7 @@ public partial class MainWindow
             }
             catch (Exception ex) { Log("The Studio browser could not be restarted after its connection relay failed: " + ex.Message + ". If pages do not load, close and reopen AutoWeaver."); }
         });
-        _studioLifecycle = new BrowserLifecycle("Studio", StartStudioBrowserAsync, StopStudioBrowserAsync, StudioSessionNeeded, TimeSpan.FromSeconds(2),
+        _studioLifecycle = new BrowserLifecycle("Studio", (purpose,token) => StartStudioBrowserAsync(token,purpose), StopStudioBrowserAsync, StudioSessionNeeded, TimeSpan.FromSeconds(2),
             enabled: () => _browserSettings?.ReleaseUnusedBrowser != false);
         _studioLifecycle.Log += line => Dispatcher.BeginInvoke(() => Log(line));
         _studioLifecycle.StateChanged += state => Dispatcher.BeginInvoke(() => ShowStudioBrowserState(state));
@@ -79,12 +79,22 @@ public partial class MainWindow
         !_engine.PageIsAppBlank || _engine.IsRecording || _engine.IsRunning || _engine.IsInserting || _engine.CanInsertRecording
         || _inspecting || _running || _debugSession || _aiMode?.Busy == true || _closing));
 
-    private async Task StartStudioBrowserAsync(CancellationToken ct) => await await Dispatcher.InvokeAsync(async () =>
+    private async Task StartStudioBrowserAsync(CancellationToken ct, string? purpose=null) => await await Dispatcher.InvokeAsync(async () =>
     {
         ObjectDisposedException.ThrowIf(_closing, this);
-        var control = new WebView2 { DefaultBackgroundColor = System.Drawing.Color.White };
+        var background = ((SolidColorBrush)FindResource("Bg")).Color;
+        var control = new WebView2 { DefaultBackgroundColor = System.Drawing.Color.FromArgb(background.A, background.R, background.G, background.B), Visibility = Visibility.Hidden };
+        // WebView2 is an HWND: WPF opacity cannot cover it. Keep its native surface hidden while
+        // initialization runs, with the real placeholder still drawn above the startup host.
+        BrowserHost.Child = null;
+        var startingHost = new Grid();
+        startingHost.Children.Add(control);
+        startingHost.Children.Add(BrowserPlaceholder);
+        BrowserHost.Child = startingHost;
+        _logoDrawn = false;
+        var erase = LogoAnimation.EraseAsync(PlaceholderLogo, waitForBrowser:true,
+            rainbow:purpose is "workflow run" or "debug run" or "scheduled run");
         System.Windows.Automation.AutomationProperties.SetName(control, "Web page");
-        BrowserHost.Child = control;
         _studioBrowser = control;
         var asked = DateTime.Now;
         try
@@ -94,11 +104,21 @@ public partial class MainWindow
             // 0.20.5: the browser process is captured while the live control vouches for it (see OwnedProcess).
             if (control.SafeCore() is { } core) _studioBrowserProcess = OwnedProcess.Capture((int)core.BrowserProcessId, asked, "msedgewebview2");
             await OnStudioBrowserStartedAsync();
+            await LogoAnimation.FinishExitAsync(PlaceholderLogo, erase, ct);
+            ct.ThrowIfCancellationRequested();
+            ObjectDisposedException.ThrowIf(_closing, this);
+            startingHost.Children.Remove(BrowserPlaceholder);
+            startingHost.Children.Remove(control);
+            BrowserHost.Child = control;
+            control.Visibility = Visibility.Visible;
         }
         catch
         {
             // A failed start leaves nothing behind: the control is disposed, the placeholder comes back, and a browser
             // process that does not exit is ended (only the one this start created).
+            startingHost.Children.Remove(BrowserPlaceholder);
+            startingHost.Children.Remove(control);
+            RestoreBrowserPlaceholder();
             _studioBrowser = null;
             var owned = _studioBrowserProcess; _studioBrowserProcess = null;
             await ReleaseControlAsync(control, owned, TimeSpan.FromSeconds(10));
@@ -133,12 +153,12 @@ public partial class MainWindow
         try
         {
             bool exited;
-            try { exited = await _engine.ReleaseAsync(() => { PlaceholderLogo.Opacity = 0; BrowserHost.Child = BrowserPlaceholder; control.Dispose(); }, wait); }
+            try { exited = await _engine.ReleaseAsync(() => { RestoreBrowserPlaceholder(); control.Dispose(); }, wait); }
             catch (Exception ex)
             {
                 // The engine or the control threw part-way: the control is still disposed here, and the process checked below.
                 Log("The Studio browser's release did not complete normally (" + ex.Message + "); finishing it.");
-                try { if (ReferenceEquals(BrowserHost.Child, control)) { PlaceholderLogo.Opacity = 0; BrowserHost.Child = BrowserPlaceholder; } control.Dispose(); } catch (Exception) { /* already disposed */ }
+                try { if (ReferenceEquals(BrowserHost.Child, control)) { RestoreBrowserPlaceholder(); } control.Dispose(); } catch (Exception) { /* already disposed */ }
                 exited = owned != null && await owned.WaitForExitAsync(TimeSpan.FromSeconds(2));   // unknown without its process: not claimed
             }
             if (exited || owned == null) return exited;
@@ -204,6 +224,16 @@ public partial class MainWindow
         await _studioLifecycle.ReleaseIfUnusedAsync("the page was closed", immediately: true);
     });
 
+    private void RestoreBrowserPlaceholder()
+    {
+        BrowserHost.Child=BrowserPlaceholder;
+        // Process shutdown can take seconds. Start drawing when the browser surface
+        // leaves the window instead of showing a blank panel until the process exits.
+        if (_closing || _logoDrawn) return;
+        _logoDrawn=true;
+        LogoAnimation.Play(PlaceholderLogo);
+    }
+
     private bool _logoDrawn;
     private void ShowStudioBrowserState(BrowserLifecycleState state)
     {
@@ -231,7 +261,7 @@ public partial class MainWindow
         {
             if (!_logoDrawn) { _logoDrawn = true; LogoAnimation.Play(PlaceholderLogo); }
         }
-        else { _logoDrawn = false; PlaceholderLogo.Opacity = 0; }   // hidden until the next draw-on
+        else if (state is not (BrowserLifecycleState.Starting or BrowserLifecycleState.Stopping)) { _logoDrawn = false; PlaceholderLogo.Opacity = 0; }   // hidden until the next draw-on
         PlaceholderTitle.Text = text; PlaceholderDetail.Text = detail;
         PlaceholderDetail.Visibility = detail.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
         BrowserStateText.Text = state switch

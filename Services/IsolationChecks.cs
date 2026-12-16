@@ -80,7 +80,7 @@ public static class IsolationChecks
             JobReporting.Root = Path.Combine(AppPaths.DataRoot, "JobReports");
             JobReporting.Save(false, "https://example.test/api.php", "");
             var queue = new BackgroundJobStore(); _ = queue.GetJobs();
-            var manifest = EngineStore.Load(); manifest.AutoUpdate = false; EngineStore.Save(manifest);
+            var manifest = EngineStore.Load(); manifest.TestNewerVersions = false; EngineStore.Save(manifest);
             EngineMaintenance.RequestCheckNow();
             var started = EngineMaintenance.StartUpdateIfDue(null);
             Result("Stores, queue, engine manifest and update requests write only to the test folders",

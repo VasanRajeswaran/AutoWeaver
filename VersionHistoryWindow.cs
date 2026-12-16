@@ -32,7 +32,7 @@ public sealed class VersionHistoryWindow : Window
     {
         _body.Children.Clear();
         var record = new ChangeDetectionStore().Load(_workflow.Id, _step.Id);
-        _body.Children.Add(UiTheme.PageTitle("Version history"));
+        _body.Children.Add(UiTheme.PageTitle("Version History"));
         _body.Children.Add(new TextBlock { Text = $"{_workflow.Name} · {_step.Label}. Times are shown in your local time (stored in UTC). Kept on this computer: {new ChangeDetectionStore().PathFor(_workflow.Id, _step.Id)}", Foreground = Muted, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 4, 0, 10) });
         if (record == null || record.History.Count == 0) { _body.Children.Add(new TextBlock { Text = "No observations yet. Run the workflow, or capture a baseline in the step editor." }); return; }
         _body.Children.Add(new TextBlock { Text = record.Baseline is { } b ? $"Original baseline: '{WorkflowVariables.Trim(b.Value)}' ({b.Source}, {b.ObservedAt.ToLocalTime():d MMM yyyy HH:mm})" : "No baseline: the next run sets one.", FontWeight = FontWeights.SemiBold });
@@ -120,7 +120,7 @@ public sealed class WebsiteMonitoringWindow : Window
         Title = "AutoWeaver · Website Monitoring"; Width = 1000; Height = 760; MinWidth = 640; WindowStartupLocation = WindowStartupLocation.CenterOwner;
         var body = new StackPanel();
         Content = new ScrollViewer { Content = body, Padding = new Thickness(22, 18, 22, 18), VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
-        body.Children.Add(UiTheme.PageTitle("Website monitoring"));
+        body.Children.Add(UiTheme.PageTitle("Website Monitoring"));
         body.Children.Add(new TextBlock
         {
             Text = "Page Monitoring, Page Archiving, Report Automation and API Integration in your workflows. Everything is stored on this computer unless a step names an API destination.",
@@ -151,7 +151,7 @@ public sealed class WebsiteMonitoringWindow : Window
                 var folder = step.Kind switch { "dataFetch" => DataArchive.FolderFor(workflow, step.Fetch?.Folder ?? "", "data"), "downloadFile" => DataArchive.FolderFor(workflow, step.Download?.Folder ?? "", "downloads"), _ => null };
                 if (folder != null && Directory.Exists(folder))
                 {
-                    var b = new Button { Content = "Open saved files", Margin = new Thickness(0, 4, 8, 0) }; b.SetResourceReference(StyleProperty, "Small");
+                    var b = new Button { Content = "Open Saved Files", Margin = new Thickness(0, 4, 8, 0) }; b.SetResourceReference(StyleProperty, "Small");
                     b.Click += (_, _) => Process.Start(new ProcessStartInfo("explorer.exe", $"\"{folder}\"") { UseShellExecute = true });
                     buttons.Children.Add(b);
                 }

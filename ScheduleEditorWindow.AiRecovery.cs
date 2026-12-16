@@ -77,7 +77,7 @@ public sealed partial class ScheduleEditorWindow
         _aiDetails.Children.Add(instructions);
         _aiDetails.Children.Add(Hint("These describe the task; they cannot override AutoWeaver's safety rules. For surveys and feedback, state your real answers: the AI never invents answers to assessments, eligibility checks or tests, and stops when a question is not covered."));
 
-        Label("The AI may");
+        Label("The AI May");
         var actions = new WrapPanel();
         foreach (var (value, text) in new[] { ("click", "Click"), ("fill", "Type into fields"), ("select", "Choose in lists"), ("check", "Tick boxes"), ("scroll", "Scroll"), ("key", "Press Enter/Tab/Escape"), ("wait", "Wait") })
         {
@@ -94,7 +94,7 @@ public sealed partial class ScheduleEditorWindow
         screenshots.Checked += (_, _) => _ai.SendScreenshots = true; screenshots.Unchecked += (_, _) => _ai.SendScreenshots = false;
         _aiDetails.Children.Add(screenshots);
 
-        Label("If AI Recovery cannot help");
+        Label("If AI Recovery Cannot Help");
         var policy = new ComboBox { MinHeight = 28 };
         policy.Items.Add(new ComboBoxItem { Tag = "fail", Content = "The run fails, as it would without AI (retries and repair work as before)" });
         policy.Items.Add(new ComboBoxItem { Tag = "skip", Content = "Skip only the step that failed and continue" });

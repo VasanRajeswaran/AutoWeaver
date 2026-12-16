@@ -757,9 +757,18 @@
     try { const result = pageFingerprint(target instanceof Element ? target : null, { kind }); result.atStart = true; return result; } catch (_) { return undefined; }
   }
 
+  let recordingNest = '';
+  function setRecordingNest(id) {
+    flush(); // finish buffered typing under its original nest before changing the session
+    clearTimeout(hoverTimer);
+    recordingNest = id || '';
+    eachFrame(aw => aw.setRecordingNest?.(recordingNest));
+  }
   let lastEmitted = { kind: '', selector: '', at: 0 };
   function emit(step) {
     if (!recording || inspecting) return false;
+    if (recordingNest && !['click','doubleClick','fill','type','check','uncheck','select'].includes(step.kind)) return false;
+    step.nestId = recordingNest;
     const now = performance.now();
     const delayMs = Math.max(0, Math.min(3600000, Math.round(now - lastTime)));
     lastTime = now;
@@ -920,6 +929,7 @@
     if (recording === !!value) return;
     if (!value) flush();
     recording = !!value;
+    recordingNest = "";
     questionContext = null;
     apiContextElement = null;
     pendingFill = pendingScroll = pendingFillMeta = lastFill = null;
@@ -1824,7 +1834,7 @@
     if (!now || now.el !== q.group || now.name !== q.original) return null;
     return { id: q.id, original: q.original, pattern: q.pattern, url: pageUrl() };
   }
-  window.__autoweaver = Object.freeze({ questionContextInfo, rectOf, findTarget, listScroller: hints => targets ? targets.listScroller(hints) : '', boxOf, readTarget, probe, targetScroll, targetStructure, setRecording, flush: flushAll, flushLocal: flush, pendingSince, recorderStats: () => JSON.parse(JSON.stringify(recorderStats)), setInspecting, resolve, read, verify, apiField, chooseSelector, candidatesFor, scrollInfo, setScroll, smoothIntoView, smoothScrollTo, smoothState, smoothCancel, selectInfo, focus, isFocused, apiContextTarget, takeApiContextTarget, pointer, hidePointer: () => { if (overlay) overlay.pointer.style.display = 'none'; }, selectorFor, armClick, disarmClick, clickState, state: () => ({ recording, inspecting }) });
+  window.__autoweaver = Object.freeze({ setRecordingNest, questionContextInfo, rectOf, findTarget, listScroller: hints => targets ? targets.listScroller(hints) : '', boxOf, readTarget, probe, targetScroll, targetStructure, setRecording, flush: flushAll, flushLocal: flush, pendingSince, recorderStats: () => JSON.parse(JSON.stringify(recorderStats)), setInspecting, resolve, read, verify, apiField, chooseSelector, candidatesFor, scrollInfo, setScroll, smoothIntoView, smoothScrollTo, smoothState, smoothCancel, selectInfo, focus, isFocused, apiContextTarget, takeApiContextTarget, pointer, hidePointer: () => { if (overlay) overlay.pointer.style.display = 'none'; }, selectorFor, armClick, disarmClick, clickState, state: () => ({ recording, inspecting }) });
   // A frame that loads while recording or inspecting is on joins in.
   if (!isTop) { try { const s = window.top.__autoweaver?.state?.(); if (s?.recording) setRecording(true); if (s?.inspecting) setInspecting(true); } catch (_) { } }
 })();

@@ -457,6 +457,27 @@ public sealed class RandomDailyScheduler
     }
 
     /// <summary>Marks one due slot Running. Persist this claim successfully before starting browser replay.</summary>
+    /// <summary>A failed disk write must not leave an in-memory Running slot blocking the rest of the day.</summary>
+    public ScheduledRun? ClaimDueAndPersist(WorkflowSchedule schedule, DateTimeOffset now, Action persist)
+    {
+        var before = schedule.Slots.Select(slot => (slot, slot.Status, slot.StartedAt, slot.CompletedAt, slot.Message)).ToArray();
+        try
+        {
+            var run = ClaimDue(schedule, now);
+            if (run != null || before.Any(s => s.slot.Status != s.Status || s.slot.StartedAt != s.StartedAt || s.slot.CompletedAt != s.CompletedAt || s.slot.Message != s.Message)) persist();
+            return run;
+        }
+        catch
+        {
+            foreach (var saved in before)
+            {
+                saved.slot.Status = saved.Status; saved.slot.StartedAt = saved.StartedAt;
+                saved.slot.CompletedAt = saved.CompletedAt; saved.slot.Message = saved.Message;
+            }
+            throw;
+        }
+    }
+
     public ScheduledRun? ClaimDue(WorkflowSchedule schedule, DateTimeOffset now)
     {
         ExpireWindow(schedule, now);

@@ -154,7 +154,26 @@ public sealed class BackgroundJobStore
     {
         ValidateRequest(request);
         var id = Guid.NewGuid().ToString("N");
-        var plaintext = JsonSerializer.SerializeToUtf8Bytes(request, Json);
+        var payload = JsonSerializer.SerializeToNode(request, Json)!.AsObject();
+        var source = request.Workflow.FilePath;
+        if (source == null && !TestIsolation.Active)
+        {
+            source = new WorkflowStore().LoadAll().FirstOrDefault(w => w.Id == request.Workflow.Id)?.FilePath;
+            if (source == null) { new WorkflowStore().Save(request.Workflow); source = request.Workflow.FilePath; }
+        }
+        if (source != null)
+        {
+            var saved = WorkflowStore.ReadFile(source);
+            if (request.RestartDigest != null) RunCheckpoints.ValidateSource(saved, request);
+            if(request.CredentialScope == null && WorkflowKeys.IsEncrypted(source)) payload["OneRunWorkflowKey"] = WorkflowKeys.Get(source);
+            payload["ExecutionHeadless"] = request.Workflow.Headless;
+            payload["ExecutionMode"] = request.Workflow.ExecutionMode;
+            payload.Remove("Workflow"); payload["WorkflowSource"] = source; payload["WorkflowId"] = saved.Id;
+            if (!request.Options.UseRecipeDefault || WorkflowDatabase.RecipeCatalogFor(source) == null)
+            if (!saved.Steps.Select(s => s.Id).SequenceEqual(request.Workflow.Steps.Select(s => s.Id)))
+                payload["SelectedStepIds"] = JsonSerializer.SerializeToNode(request.Workflow.Steps.Select(s => s.Id).ToArray());
+        }
+        var plaintext = JsonSerializer.SerializeToUtf8Bytes(payload, Json);
         try { WriteAtomic(RequestPath(id), ProtectedData.Protect(plaintext, Entropy(id), DataProtectionScope.CurrentUser)); }
         finally { CryptographicOperations.ZeroMemory(plaintext); }
         return id;
@@ -162,7 +181,7 @@ public sealed class BackgroundJobStore
     public BackgroundExecutionRequest ReadRequest(string requestId)
     {
         var path = RequestPath(requestId);
-        using var stream = File.OpenRead(path);
+        using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
         if (stream.Length > MaximumBytes) throw new InvalidDataException("The protected background request is too large.");
         var bytes = new byte[checked((int)stream.Length)]; stream.ReadExactly(bytes);
         byte[] plaintext;
@@ -171,6 +190,40 @@ public sealed class BackgroundJobStore
         try
         {
             var request = JsonSerializer.Deserialize<BackgroundExecutionRequest>(plaintext, Json) ?? throw new InvalidDataException("The background request is empty.");
+            using var document = JsonDocument.Parse(plaintext);
+            using var keyScope = WorkflowKeys.Unattended(request.CredentialScope);
+            if (document.RootElement.TryGetProperty("WorkflowSource", out var source))
+            {
+                var sourcePath=source.GetString()!;
+                request.Workflow = request.CredentialScope == null && document.RootElement.TryGetProperty("OneRunWorkflowKey",out var oneRunKey)
+                    ? WorkflowDatabase.Unlock(sourcePath,oneRunKey.GetString()!,false) : WorkflowStore.ReadFile(sourcePath);
+                if (request.Workflow.Id != document.RootElement.GetProperty("WorkflowId").GetString()) throw new InvalidDataException("The workflow source was replaced by a different workflow.");
+                if (document.RootElement.TryGetProperty("SelectedStepIds", out var ids))
+                {
+                    request.Options.UseRecipeDefault = false;
+                    var selected = ids.EnumerateArray().Select(x => x.GetString()!).ToArray();
+                    var byId = request.Workflow.Steps.ToDictionary(s => s.Id);
+                    if (selected.Any(id => !byId.ContainsKey(id))) throw new InvalidDataException("A selected step was removed from the workflow source. Queue the run again.");
+                    request.Workflow.Steps = new(selected.Select(id => byId[id]));
+                }
+            }
+            if (!document.RootElement.TryGetProperty("WorkflowSource", out _) && !TestIsolation.Active)
+            {
+                // Retire old embedded queue snapshots without using them as a fallback.
+                var headlessMode = request.Workflow.Headless; var executionMode = request.Workflow.ExecutionMode;
+                request.Workflow = new WorkflowStore().LoadAll().SingleOrDefault(w => w.Id == request.Workflow.Id)
+                    ?? throw new InvalidDataException("The queued workflow file is unavailable. Open its original file and schedule it again.");
+                var migrated = JsonSerializer.SerializeToNode(request, Json)!.AsObject();
+                migrated.Remove("Workflow"); migrated["WorkflowSource"] = request.Workflow.FilePath; migrated["WorkflowId"] = request.Workflow.Id;
+                migrated["ExecutionHeadless"] = headlessMode; migrated["ExecutionMode"] = executionMode;
+                var updated = JsonSerializer.SerializeToUtf8Bytes(migrated, Json);
+                try { WriteAtomic(path, ProtectedData.Protect(updated, Entropy(requestId), DataProtectionScope.CurrentUser)); }
+                finally { CryptographicOperations.ZeroMemory(updated); }
+                request.Workflow.Headless = headlessMode; request.Workflow.ExecutionMode = executionMode;
+            }
+            if (document.RootElement.TryGetProperty("ExecutionHeadless", out var headless)) request.Workflow.Headless = headless.GetBoolean();
+            if (document.RootElement.TryGetProperty("ExecutionMode", out var mode)) request.Workflow.ExecutionMode = mode.GetString()!;
+            if (request.RestartDigest != null) RunCheckpoints.ValidateSource(request.Workflow, request);
             ValidateRequest(request); return request;
         }
         finally { CryptographicOperations.ZeroMemory(plaintext); }
@@ -197,6 +250,34 @@ public sealed class BackgroundJobStore
         job.ArtifactsDirectory = Path.Combine(RootDirectory, "Artifacts", job.Id);
         state.Jobs.Add(job);
     }
+    // Completing the original slot as Interrupted automatically pauses its
+    // schedule for review. Only that exact slot may receive one continuation.
+    private static bool InterruptedSlot(ScheduleRecord? record, BackgroundJob original) =>
+        record != null && original.RestartEligible && original.Status == BackgroundJobStatus.Interrupted && !original.CancelRequested &&
+        original.RestartOfJobId == null && record.Schedule.NeedsReview && !record.Schedule.Enabled &&
+        record.Schedule.PauseReason == original.Message && record.Schedule.Revision == original.ScheduleRevision &&
+        record.Schedule.WorkflowId == original.WorkflowId && record.RequestId == original.RequestId &&
+        record.Schedule.Slots.Any(s => s.Id == original.ScheduledRunId && s.Status == ScheduledRunStatus.Interrupted);
+
+    internal BackgroundJob EnqueueRestart(BackgroundExecutionRequest request, BackgroundJob original, DateTimeOffset now)
+    {
+        using var lease = AcquireLock();
+        var state = ReadState();
+        var schedule = state.Schedules.SingleOrDefault(s => s.Schedule.Id == original.ScheduleId);
+        if (!InterruptedSlot(schedule,original) || state.Worker.StopRequested ||
+            state.Jobs.Any(j => j.RestartOfJobId == original.Id))
+            throw new InvalidDataException("The interrupted job is no longer eligible for a restart.");
+        var job = CreateJob(request, SaveRequest(request), now);
+        job.RestartOfJobId = original.Id;
+        job.ScheduleId = original.ScheduleId;
+        job.ScheduleRevision = original.ScheduleRevision;
+        job.ErrorTimeoutMinutes = original.ErrorTimeoutMinutes;
+        job.MaxAttempts = 1;
+        AddJob(state,job);
+        SaveState(state);
+        return job;
+    }
+
     public BackgroundJob Enqueue(BackgroundExecutionRequest request, DateTimeOffset? now = null)
     {
         using var lease = AcquireLock(); var state = ReadState();
@@ -249,13 +330,17 @@ public sealed class BackgroundJobStore
     }
     /// <param name="now">The clock for reconciling today's plan (tests); the current time otherwise.</param>
     /// <param name="scheduler">The planner (tests give one with a fixed time zone and seed).</param>
-    public void SaveSchedule(BackgroundExecutionRequest request, WorkflowSchedule settings, DateTimeOffset? now = null, RandomDailyScheduler? scheduler = null)
+    public void SaveSchedule(BackgroundExecutionRequest request, WorkflowSchedule settings, DateTimeOffset? now = null, RandomDailyScheduler? scheduler = null, string? expectedControlVersion = null)
     {
+        request.CredentialScope = settings.Id;
+        using var keyScope = WorkflowKeys.Unattended(settings.Id);
         ValidateRequest(request); ScheduleStore.Validate(settings);
         if (settings.WorkflowId != request.Workflow.Id || request.ProfileSession) throw new InvalidDataException("The schedule must refer to this workflow, not a profile session.");
         using var lease = AcquireLock(); var state = ReadState();
         // Matched by the schedule's own ID: a workflow may have several schedules (0.21).
         var entry = state.Schedules.FirstOrDefault(s => string.Equals(s.Schedule.Id, settings.Id, StringComparison.OrdinalIgnoreCase));
+        if (expectedControlVersion != null && expectedControlVersion != (entry == null ? "missing" : RemoteScheduler.Version(entry.Schedule)))
+            throw new InvalidDataException("The schedule changed. Refresh its settings before saving.");
         if (entry != null && entry.Schedule.WorkflowId != settings.WorkflowId) throw new InvalidDataException("A saved schedule cannot move to another workflow; create a new one.");
         var existed = entry != null;
         if (entry == null)
@@ -276,6 +361,7 @@ public sealed class BackgroundJobStore
         schedule.MaximumRuntimeMinutes = settings.MaximumRuntimeMinutes;
         schedule.RuntimeGapMinutes = settings.RuntimeGapMinutes;
         schedule.ErrorTimeoutMinutes = settings.ErrorTimeoutMinutes;
+        schedule.IncludePreviousRecipeVersions = settings.IncludePreviousRecipeVersions;
         schedule.EndDate = settings.EndDate;
         schedule.RunSkippedTimesAfterClockChange = settings.RunSkippedTimesAfterClockChange;
         schedule.RandomDays = settings.RandomDays; schedule.RandomDaysSeed = settings.RandomDaysSeed;
@@ -314,7 +400,12 @@ public sealed class BackgroundJobStore
             scheduler.Reconcile(schedule, clock, date => ScheduleConflicts.Reserved(
                 state.Schedules.Where(other => !ReferenceEquals(other, entry)).Select(other => other.Schedule), date, scheduler.TimeZone));
         }
-        entry.RequestId = SaveRequest(request); entry.BrowserProfile = request.Workflow.BrowserProfile;
+        // Disabling an existing encrypted schedule must not require its decryption key.
+        if(request.Workflow.IsLocked)
+        {
+            if(settings.Enabled || !existed) throw new WorkflowLockedException(request.Workflow.FilePath ?? "workflow");
+        }
+        else { entry.RequestId = SaveRequest(request); entry.BrowserProfile = request.Workflow.BrowserProfile; }
         // A job queued under an earlier revision never starts (0.20.6); a run already in progress is not cut off by an edit
         // (it finishes, retries included, and its outcome is recorded), but turning the schedule off stops it.
         foreach (var job in state.Jobs.Where(j => j.ScheduleId == schedule.Id && IsUnfinished(j)).ToArray())
@@ -382,10 +473,13 @@ public sealed class BackgroundJobStore
     public void DeleteSchedule(string workflowId) => RemoveSchedules(s => s.WorkflowId == workflowId);
     /// <summary>Removes one schedule by its own ID; the workflow's other schedules stay.</summary>
     public void DeleteScheduleById(string scheduleId) => RemoveSchedules(s => string.Equals(s.Id, scheduleId, StringComparison.OrdinalIgnoreCase));
-    private void RemoveSchedules(Func<WorkflowSchedule, bool> which)
+    public void DeleteScheduleControlled(string id, string expected) => RemoveSchedules(s => s.Id == id, expected);
+    private void RemoveSchedules(Func<WorkflowSchedule, bool> which, string? expected = null)
     {
         using var lease = AcquireLock(); var state = ReadState();
         var entries = state.Schedules.Where(s => which(s.Schedule)).ToArray();
+        if (expected != null && expected != (entries.Length == 0 ? "missing" : RemoteScheduler.Version(entries.Single().Schedule)))
+            throw new InvalidDataException("The schedule changed. Refresh before deleting.");
         if (entries.Length == 0) return;
         foreach (var entry in entries)
         {
@@ -402,6 +496,7 @@ public sealed class BackgroundJobStore
     public void RequestStop()
     {
         using var lease = AcquireLock(); var state = ReadState(); state.Worker.StopRequested = true;
+        foreach (var job in state.Jobs.Where(IsActive)) job.CancelRequested = true;
         state.Worker.Message = "Worker stop requested. Active browser work will be cancelled."; SaveState(state);
     }
     public void PrepareStart()
@@ -411,13 +506,19 @@ public sealed class BackgroundJobStore
     public void BeginWorker(int processId, DateTimeOffset now)
     {
         using var lease = AcquireLock(); var state = ReadState();
-        // Only the process holding worker.lock may call this. No interrupted action is replayed automatically.
+        // Only the process holding worker.lock may call this. A saved Stop
+        // request must survive a crash before the runner acknowledges it.
+        foreach (var job in state.Jobs.Where(j => IsActive(j) && j.CancelRequested))
+            Finish(state,job,BackgroundJobStatus.Cancelled,now,"Cancelled before worker restart.");
         // A run asked to pause counts as paused here (review 0.20.5): it may have reached its pause while saving the Paused
         // state failed, so it is ended the same way and never continued from a checkpoint.
         foreach (var job in state.Jobs.Where(j => j.Status == BackgroundJobStatus.Running && j.PauseRequested))
             Finish(state, job, BackgroundJobStatus.Interrupted, now, PausedRestartMessage(job));
         foreach (var job in state.Jobs.Where(j => j.Status == BackgroundJobStatus.Running))
+        {
+            job.RestartEligible = job.ScheduledRunId != null && job.RestartOfJobId == null && !state.Worker.StopRequested;
             Finish(state, job, BackgroundJobStatus.Interrupted, now, "Worker stopped before the outcome was confirmed. Review before submitting another run.");
+        }
         // A run paused at a step boundary when the worker stopped is never continued or run again automatically: its page,
         // sign-in and values lived only in the closed browser (BackgroundWorkerHost also removes its restart checkpoint).
         foreach (var job in state.Jobs.Where(j => j.Status == BackgroundJobStatus.Paused))
@@ -425,7 +526,7 @@ public sealed class BackgroundJobStore
         foreach (var job in state.Jobs.Where(j => j.Status == BackgroundJobStatus.Pending && j.ScheduleId != null))
             Finish(state, job, BackgroundJobStatus.Cancelled, now, "Worker was unavailable before this scheduled run started.");
         foreach (var entry in state.Schedules) new RandomDailyScheduler().RecoverOnStartup(entry.Schedule, now);
-        state.Worker = new() { ProcessId = processId, StartedAt = now, HeartbeatAt = now, Stopped = false,
+        state.Worker = new() { ProcessId = processId, ProcessStartedAt = processId == Environment.ProcessId ? System.Diagnostics.Process.GetCurrentProcess().StartTime.ToUniversalTime() : null, StartedAt = now, HeartbeatAt = now, Stopped = false,
             StopRequested = state.Worker.StopRequested, Message = "Background worker ready." };
         SaveState(state, collectRequests: true);
     }
@@ -497,10 +598,15 @@ public sealed class BackgroundJobStore
         {
             var entry = state.Schedules.FirstOrDefault(s => s.Schedule.Id == stale.ScheduleId);
             var heldRun = entry?.Schedule.Slots.FirstOrDefault(slot => slot.Id == stale.ScheduledRunId) is { HeldBehindRun: true, Status: ScheduledRunStatus.Running };
-            if (entry == null || !entry.Schedule.Enabled || entry.Schedule.PlanEndsAt <= now && !heldRun)
+            var restarting = stale.RestartOfJobId != null && state.Jobs.Any(old =>
+                old.Id == stale.RestartOfJobId && old.ScheduleId == stale.ScheduleId &&
+                old.WorkflowId == stale.WorkflowId && InterruptedSlot(entry,old));
+            if (entry == null || (!entry.Schedule.Enabled && !restarting) || entry.Schedule.PlanEndsAt <= now && !heldRun)
             { Finish(state, stale, BackgroundJobStatus.Cancelled, now, "Scheduled window ended before execution."); changed = true; }
             else if (stale.ScheduleRevision != entry.Schedule.Revision
-                || entry.Schedule.Slots.FirstOrDefault(slot => slot.Id == stale.ScheduledRunId)?.Status != ScheduledRunStatus.Running)
+                || (stale.RestartOfJobId == null
+                    ? entry.Schedule.Slots.FirstOrDefault(slot => slot.Id == stale.ScheduledRunId)?.Status != ScheduledRunStatus.Running
+                    : !restarting))
             { Invalidate(state, stale, now, $"Replaced by revision {entry.Schedule.Revision} of the schedule before it started."); changed = true; }
         }
         var next = state.Jobs.Where(j => j.Status == BackgroundJobStatus.Pending && !j.CancelRequested).OrderBy(j => j.CreatedAt).FirstOrDefault();
@@ -597,11 +703,13 @@ public sealed class BackgroundJobStore
     private static TimeSpan PauseLimit(State state) => TimeSpan.FromMinutes(state.PauseLimitMinutes > 0 ? state.PauseLimitMinutes : DefaultPauseLimitMinutes);
     /// <summary>The longest a run may stay paused before it is stopped and its browser closed.</summary>
     public TimeSpan GetPauseLimit() { using var lease = AcquireLock(); return PauseLimit(ReadState()); }
-    public void SetPauseLimit(TimeSpan limit)
+    public void SetPauseLimit(TimeSpan limit, int? expectedMinutes = null)
     {
         var minutes = (int)Math.Round(limit.TotalMinutes);
         if (minutes is < 1 or > MaximumPauseLimitMinutes) throw new InvalidDataException($"The longest pause must be between 1 minute and {MaximumPauseLimitMinutes / 60} hours.");
-        using var lease = AcquireLock(); var state = ReadState(); state.PauseLimitMinutes = minutes; SaveState(state);
+        using var lease = AcquireLock(); var state = ReadState();
+        if (expectedMinutes != null && PauseLimit(state).TotalMinutes != expectedMinutes) throw new InvalidDataException("Pause limit changed; refresh before editing.");
+        state.PauseLimitMinutes = minutes; SaveState(state);
     }
 
     /// <summary>

@@ -13,7 +13,7 @@ public partial class MainWindow
     {
         public IReadOnlyList<WorkflowSchedule> Schedules => window._schedules;
         public string? CurrentWorkflowId => window._workflow.Id;
-        public IReadOnlyList<ScheduleWorkflow> Workflows() => window._store.LoadAll().Where(flow => flow.Steps.Any(step => step.Enabled))
+        public IReadOnlyList<ScheduleWorkflow> Workflows() => window._store.LoadAll().Where(flow => flow.IsLocked || flow.Steps.Any(step => step.Enabled))
             .OrderBy(flow => flow.Name, StringComparer.CurrentCultureIgnoreCase).Select(flow => new ScheduleWorkflow(flow.Id, flow.Name)).ToList();
         public void Refresh() { window._lastWorkerRefresh = default; window.RefreshUnattendedSchedules(); window.UpdateScheduleStatus(); ReadJobs(); }
         // The Server Worker's running or paused jobs, read with each refresh (0.20.5: Pause, Resume and Stop for a scheduled run).

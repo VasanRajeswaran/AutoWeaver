@@ -13,6 +13,7 @@ public static class BackgroundWorkerHost
     public static async Task<int> RunAsync(string? rootDirectory = null, CancellationToken token = default)
     {
         var store = new BackgroundJobStore(rootDirectory);
+        if (store.GetStatus().StopRequested) return 0;
         var nextEngineLook = DateTimeOffset.MinValue;
         using var workerLease = store.TryAcquireWorkerLease();
         if (workerLease == null) return 0;
@@ -147,7 +148,7 @@ public static class BackgroundWorkerHost
             using var timer = new PeriodicTimer(TimeSpan.FromSeconds(5));
             do
             {
-                try { await coordinator.TickAsync(DateTimeOffset.UtcNow, token); }
+                try { await coordinator.TickAsync(DateTimeOffset.UtcNow, token); await RemoteScheduler.TickAsync(store, token); }
                 catch (OperationCanceledException) when (token.IsCancellationRequested) { return; }
                 catch (Exception) { /* a busy file or an unexpected answer: the next tick tries again */ }
             }
@@ -218,20 +219,35 @@ public static class BackgroundWorkerHost
         JobRunLog? reportLog = null; // The current repetition's log for its job report.
         string? reportError = null;
         ForceRunHeartbeat? heartbeat = null;
+        RemoteRunControl? remoteRun = null;
         // Force runs report under the request's run_job_id, then run_job_id-2, -3 … (one per attempt or repetition).
         async Task<string?> StartReportAsync(int repetition, DateTimeOffset started)
         {
             if (force == null || activeReportSettings == null)
-                return await JobReporting.StartAsync(activeReportSettings, job.WorkflowName, repetition, started, activeMetadata);
+            {
+                var ordinaryId = await JobReporting.StartAsync(activeReportSettings, job.WorkflowName, repetition, started, activeMetadata);
+                remoteRun?.Dispose();
+                remoteRun = ordinaryId == null ? null : new RemoteRunControl(store.RootDirectory, ordinaryId, job.WorkflowName, job.Id);
+                return ordinaryId;
+            }
             var id = ForceRunStore.BeginReport(force, attempt, started);
             var startedId = await JobReporting.StartAsync(activeReportSettings, job.WorkflowName, repetition, started, activeMetadata, id);
+            remoteRun?.Dispose();
+            remoteRun = startedId == null ? null : new RemoteRunControl(store.RootDirectory, startedId, job.WorkflowName, job.Id);
             if (heartbeat == null) heartbeat = new ForceRunHeartbeat(activeReportSettings, id, run.Token); else heartbeat.JobId = id;
             return startedId;
         }
-        void ReportFinalized(string? id) { if (force != null && id != null) ForceRunStore.ReportFinished(force, id); }
+        void ReportFinalized(string? id) { remoteRun?.Dispose(); remoteRun = null; if (force != null && id != null) ForceRunStore.ReportFinished(force, id); }
         try
         {
             request = store.ReadRequest(job.RequestId);
+            // ReadRequest's scope ends when it returns. Recipe pinning, history reads
+            // and run statistics reopen the source later, including on force runs.
+            if (settingsScheduleId != null && request.CredentialScope != null && settingsScheduleId != request.CredentialScope)
+                throw new InvalidDataException("The queued workflow belongs to a different schedule.");
+            using var scheduleKey = (request.CredentialScope ?? settingsScheduleId) is { } scope ? WorkflowKeys.Unattended(scope) : null;
+            if (settingsScheduleId != null && store.GetScheduleById(settingsScheduleId) is { } recipeSchedule)
+                request.Options.IncludePreviousRecipeVersions = recipeSchedule.IncludePreviousRecipeVersions;
             if (request.Workflow.Id != job.WorkflowId || request.Workflow.BrowserProfile != job.BrowserProfile || request.ProfileSession != job.ProfileSession)
                 throw new InvalidDataException("The saved request does not match its queue entry.");
             activeReportSettings = request.ProfileSession ? null : JobReporting.Begin(activeMetadata.RunMode);
@@ -405,10 +421,13 @@ public static class BackgroundWorkerHost
                     pause.Attach(runner);   // Pause and Resume from the studio reach this runner (0.20.5)
                     var options = automatic ? new ReplayOptions
                     {
-                        RepeatCount = 1, Speed = request.Options.Speed, UseWindowsCursor = false, TargetRuntimeSeconds = job.TargetRuntimeSeconds, ErrorObserved = !scheduleLike ? null : errorDeadline.Observe,
+                        RepeatCount = 1, Speed = request.Options.Speed, UseWindowsCursor = false, UseRecipeDefault = request.Options.UseRecipeDefault,
+                        IncludePreviousRecipeVersions = request.Options.IncludePreviousRecipeVersions, RecipeManifest = request.Options.RecipeManifest,
+                        TargetRuntimeSeconds = job.TargetRuntimeSeconds, ErrorObserved = !scheduleLike ? null : errorDeadline.Observe,
                         Variables = new(request.Options.Variables, StringComparer.Ordinal),
                         // A continuation after a restart: only its first repetition skips the steps already done.
                         ResumeAtStepId = repetition == 1 ? request.Options.ResumeAtStepId : null,
+                        ResumeNestChoices = repetition == 1 ? request.Options.ResumeNestChoices : null,
                     } : request.Options;
                     if (scheduleLike) { options.TargetRuntimeSeconds = job.TargetRuntimeSeconds; options.ErrorObserved = errorDeadline.Observe; options.ErrorRecovered = errorDeadline.Recovered; }
                     try

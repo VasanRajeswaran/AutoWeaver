@@ -220,7 +220,7 @@ public partial class MainWindow
             var runtime = EngineBootstrap.WebView2Folder;
             var startMs = new List<long>(); var stopMs = new List<long>(); var leftovers = 0; var injected = new Dictionary<string, int>(); var recovered = new Dictionary<string, int>();
             Dictionary<string, int> census0 = new(); Dictionary<Guid, int> etw0 = new(); Dictionary<string, int> named0 = new(); long handles0 = 0, private0 = 0; var cpu0 = TimeSpan.Zero; var samples = new List<string>();
-            var clock = Stopwatch.StartNew();
+            var clock = Stopwatch.StartNew(); var wholeCycles = Stopwatch.StartNew();
             for (var i = 1; i <= cycles; i++)
             {
                 if (i % 100 == 0)
@@ -239,8 +239,14 @@ public partial class MainWindow
                 {
                     // Navigation to an address that refuses connections: an error page, then Close page.
                     injected["navigation failure"] = injected.GetValueOrDefault("navigation failure") + 1;
-                    t.Restart(); await Open("http://127.0.0.1:9/unreachable");
-                    if (Studio().Processes > 0) recovered["navigation failure"] = recovered.GetValueOrDefault("navigation failure") + 1;
+                    t.Restart(); await Open(site.Url + "searchform");
+                    var core = window.Browser.CoreWebView2; var failedNavigation = false;
+                    EventHandler<Microsoft.Web.WebView2.Core.CoreWebView2NavigationCompletedEventArgs> failed = (_, e) => { if (!e.IsSuccess) failedNavigation = true; };
+                    core.NavigationCompleted += failed;
+                    try { await Open("http://127.0.0.1:9/unreachable"); await Until(() => failedNavigation, 5); }
+                    finally { core.NavigationCompleted -= failed; }
+                    await Open(site.Url + "searchform");
+                    if (failedNavigation && window._engine.CurrentUrl.Contains("searchform")) recovered["navigation failure"] = recovered.GetValueOrDefault("navigation failure") + 1;
                 }
                 else if (i % 25 == 0)
                 {
@@ -248,13 +254,24 @@ public partial class MainWindow
                     injected["release during load"] = injected.GetValueOrDefault("release during load") + 1;
                     t.Restart(); await Open(site.Url + "searchform");
                     window.AddressBox.Text = site.Url + "slow";
+                    var requestsBefore = site.Requests.Count(r => r == "/slow");
                     var loading = window.NavigateFromAddress();
-                    await Task.Delay(300);
+                    var slowStarted = await Until(() => site.Requests.Count(r => r == "/slow") > requestsBefore, 2);
+                    var interrupted = slowStarted && !loading.IsCompleted;
                     await window.ClosePageAsync();
                     await loading;
-                    if (await Released()) recovered["release during load"] = recovered.GetValueOrDefault("release during load") + 1;
+                    if (await Released() && interrupted) recovered["release during load"] = recovered.GetValueOrDefault("release during load") + 1;
                 }
                 else { t.Restart(); await Open(site.Url + (i % 2 == 0 ? "searchform" : "search?q=c" + i)); }
+                if (i % 25 == 0)
+                {
+                    long childrenPrivate = 0; var childrenHandles = 0; var childrenThreads = 0; var children = 0;
+                    foreach (var child in NetworkProbe.Descendants())
+                        try { using var process = Process.GetProcessById(child.Id); childrenPrivate += process.PrivateMemorySize64; childrenHandles += process.HandleCount; childrenThreads += process.Threads.Count; children++; }
+                        catch (ArgumentException) { } catch (InvalidOperationException) { }
+                    self.Refresh();
+                    Metric($"N. live #{i}: host private {self.PrivateMemorySize64 / 1048576d:F1} MB, managed {GC.GetTotalMemory(false) / 1048576d:F1} MB, handles {self.HandleCount}, threads {self.Threads.Count}; children {children}, private {childrenPrivate / 1048576d:F1} MB, handles {childrenHandles}, threads {childrenThreads}; total private {(self.PrivateMemorySize64 + childrenPrivate) / 1048576d:F1} MB");
+                }
                 startMs.Add(t.ElapsedMilliseconds);
                 t.Restart(); await window.ClosePageAsync();
                 if (!await Released()) leftovers++;
@@ -275,7 +292,9 @@ public partial class MainWindow
             Metric($"N. ETW providers registered by this process, cycle 10 to {cycles} · {Or(HandleCensus.Difference(etw0, etw1, providerName))} · File/Key handles by name · {Or(HandleCensus.Difference(named0, named1))}");
             Metric("N. samples · " + string.Join("; ", samples));
             Metric("N. injected failures (recovered/injected) · " + string.Join(", ", injected.Select(k => $"{k.Key} {recovered.GetValueOrDefault(k.Key)}/{k.Value}")));
-            Result($"N. {cycles} cycles with failures injected at start, navigation and release: every browser exits each time, every failure recovers, no lease or browser left",
+            Metric($"N. full cycle interval {wholeCycles.Elapsed.TotalMinutes:0.0} minutes; latency/CPU interval above excludes the first ten warm-up cycles.");
+            if (cycles < 100) Metric("UNTESTED: not all periodic failure branches execute below 100 cycles.");
+            Result($"N. {cycles} cycles: every browser exits each time, all reached failure branches recover, no lease or browser left",
                 leftovers == 0 && injected.All(k => recovered.GetValueOrDefault(k.Key) == k.Value) && life.Leases == 0 && Studio().Processes == 0 && (handles1 - handles0) / (double)(cycles - 10) < 0.5 && (private1 - private0) / 1048576.0 < 80,
                 $"cycles with a browser left: {leftovers}; starts {life.Starts}, stops {life.Stops}; leases {life.Leases}");
             // Idle: the same counts after 120 s without activity.

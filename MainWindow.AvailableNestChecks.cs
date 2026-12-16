@@ -75,7 +75,11 @@ public partial class MainWindow
             window.SetWorkflow(sample); window.RefreshGroups(); window.RefreshNests();
             await Task.Delay(150, ct); window.UpdateLayout();
             var header = FindVisuals<System.Windows.Controls.Button>(window.StepsList).FirstOrDefault(b => b.Name == "NestHeaderRow" && b.IsVisible);
-            Check("nest header retains current compact layout", header != null && header.ActualHeight <= 25);
+            Check("nest header retains current compact layout", header != null && header.ActualHeight is >= 23 and <= 25,
+                $"height {header?.ActualHeight} logical pixels");
+            var nestPill = FindVisuals<System.Windows.Controls.Border>(header!).Single(b=>b.Name=="NestHeaderBadge");
+            var inset = nestPill.TranslatePoint(new Point(),header!).Y;
+            Check("nest badge fits inside the compact header",inset>=0 && inset+nestPill.ActualHeight<=header!.ActualHeight);
             window.PrepareVariableNestingMenu(header!);
             window.VariableNestingMenu_Opened(window.StepsList.ContextMenu, new RoutedEventArgs());
             Check("header menu reflects inherited setting", window.VariableNestingMenu.IsEnabled && window.VariableNestingMenu.IsChecked);

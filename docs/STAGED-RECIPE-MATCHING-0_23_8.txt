@@ -1,0 +1,29 @@
+AutoWeaver 0.23.8 - staged recipe matching
+8 December 2026
+
+Scope
+Generic local fixtures only. Med.awflow and the live service were not modified or replayed. The live step-47 rejection is not conclusively diagnosed by these changes. This release addresses a separately reproduced, explicit disclosure dependency and improves missing/ambiguous/hidden diagnostics.
+
+Behavior
+Previously a later hidden field caused an entire candidate page to be rejected before the earlier disclosure action could run. Both engines now share conservative staged eligibility. At least two preceding independent semantic targets must establish the page. A visible, enabled recorded native disclosure control must explicitly reference the hidden target's container through aria-controls. Supported controls are a type=button button with aria-expanded=false, native checkbox/radio, and select. The hidden target must already exist and be uniquely identified by its recorded CSS/shadow selector inside that region. That selector alone never authorizes interaction: ordinary semantic matching and input verification still run when its step is reached.
+
+Only verified input actions and explicit disclosures may precede the deferred field. Unrelated clicks, unsupported actions and recorded submission hints before it reject staged entry. Nest-based and side-recipe candidates are not staged; their existing full-evidence behavior remains. Competing recipes with conflicting remaining actions remain ambiguous. Initial page, target and disclosure evidence is freshly checked before the first continued action.
+
+After disclosure, ordinary execution verifies each target in order. If the field never appears, the workflow stops at that field; it does not skip it. Before a later ordinary click, a staged guard rechecks page identity, target/form scope and unanswered native/ARIA required controls. Newly revealed required fields block completion clicks until addressed. Independent required footer forms are excluded only when all current recorded anchors have explicit known form ownership; global or uncertain controls remain strict. DOM changes during this check refuse the action.
+
+No matching operation fetches API values. Existing API retention, fill verification, ordering and duplicate-action protections remain. No new workflow schema fields or UI design changes were needed.
+
+Diagnostics
+Probe outcomes distinguish target-missing, target-ambiguous and target-hidden-unproven, with target-not-unique retained for legacy/mocked evidence without an outcome. A blocked staged prefix reports stage-prefix-unsafe. Rejection details retain their 64-line cap and aggregate counts. Successful recovery states how many hidden actions require staged verification. Diagnostics add no field values, API responses or selectors.
+
+Limits
+This is not speculative execution. Absent DOM nodes, hidden targets without explicit controller/container evidence, nested choices, side recipes, unrecorded frames and unknown custom widgets are not automatically inferred. Closed shadow roots and canvas-only controls remain outside automatic page inventory. Required-field coverage cannot infer undeclared JavaScript-only business rules. The staged guard is conservative when the document or active sequence changes.
+
+Local tests
+The new disclosure form changes only DOM state: it has no network submission handler, API calls or external resources. The successful case fills Account, opens the explicit disclosure, fills Reference and verifies both values locally. Negative cases keep the field hidden or reveal an additional unrecorded required field. Both engines must stop before local completion in those cases. A separate required newsletter form tests form scoping. Existing playback fixtures use loopback-only request counters for prior submission-regression tests; no live survey is run.
+
+In an isolated source copy, disabling hidden-dependency deferral caused the successful local staged case to stop during matching. Its failed report and exit status are preserved. Production source was not mutated, and the isolated source copy was restored. Final verification results and source/payload hashes accompany the release.
+
+Final verification - 9 December 2026
+The exact delivery assembly passed 106 browser probe/inventory assertions, 86 coordinator assertions, 144 playback assertions, 80 storage assertions and 28 remote scheduler assertions (444 total). All six test processes exited zero. Both engines passed 100 dense matches with fresh action-boundary checks against 5,000 recipes x 12 anchors, and cleanup left no owned browser processes. The memory report and summary.json preserve sampled peaks and timings; some suites ran concurrently, so timing comparisons are not controlled benchmarks. This is a short stress regression, not a new multi-hour endurance run.
+Source hashes still matched the tested snapshot when the release was finalized. The tested payload was copied without recompilation. AutoWeaver.dll SHA-256: 08f9b3cac4faac4e06c852c7342dd535a1c9acccf30d9f4b5891ab800db36fe6

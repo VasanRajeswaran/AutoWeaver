@@ -53,7 +53,9 @@ public sealed class EngineManifest
     public string AutoWeaverVersion { get; set; } = "";
     public Dictionary<string, EngineComponentState> Components { get; set; } = new(StringComparer.Ordinal);
     public List<EngineHistoryEntry> History { get; set; } = new();
-    public bool AutoUpdate { get; set; } = true;
+    /// <summary>Opt-in: look for newer browsers daily and test them here before use. Off by default since 0.20.26 (a new name, so
+    /// the old setting, which was on for everyone, is not carried over): Install puts in the versions the release was tested with.</summary>
+    public bool TestNewerVersions { get; set; }
     /// <summary>"private" (Chrome for Testing, the default once verified) or "edge" (the installed Microsoft Edge).</summary>
     public string BackgroundBrowser { get; set; } = "private";
     /// <summary>"fixed" (AutoWeaver's private WebView2 runtime, the default once verified) or "evergreen" (the shared system runtime).</summary>
@@ -297,14 +299,14 @@ public static class EngineBootstrap
     public static string? BackgroundBrowserNotReady()
     {
         if (BrowserExecutable != null || BrowserChoice == "edge") return null;
-        return "Waiting for the private background browser: it is not installed and verified yet (Preferences › System › Browser & engine updates). Due runs start when it is ready.";
+        return "Waiting for the private background browser: it is not installed yet. Choose Install in Preferences › System › Browser & engine updates. Due runs start when it is ready.";
     }
 
     public static void RequireAllowedBackgroundBrowser()
     {
         if (BrowserExecutable != null) return;
         if (BrowserChoice != "edge")
-            throw new InvalidOperationException("The private background browser is not installed and verified yet (Preferences › System › Browser & engine updates). This run did not start; it never falls back to the installed Edge by itself.");
+            throw new InvalidOperationException("The private background browser is not installed yet. Choose Install in Preferences › System › Browser & engine updates. This run did not start; it never falls back to the installed Edge by itself.");
         if (FirewallEnforcement.Required())
             throw new InvalidOperationException("Firewall enforcement is required, and the installed Microsoft Edge cannot be isolated. Use the private browser. This run did not start.");
     }

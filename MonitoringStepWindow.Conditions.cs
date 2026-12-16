@@ -424,7 +424,7 @@ public sealed partial class MonitoringStepWindow
 
     private static Expander MoreOptions(UIElement content, bool expanded)
     {
-        var header = new TextBlock { Text = "More options", FontSize = 12 }; header.SetResourceReference(TextBlock.ForegroundProperty, "Muted");
+        var header = new TextBlock { Text = "More options", FontSize = 12 };
         return new() { Header = header, Content = content, Margin = new Thickness(0, 6, 0, 0), IsExpanded = expanded };
     }
 
@@ -493,7 +493,7 @@ public sealed partial class MonitoringStepWindow
 
     private UIElement TryItSection(StepCondition c)
     {
-        var test = Section("Try it", "Checks this condition now without running anything. Element checks use the page open in the Studio. Type example values for the rest (one per line); nothing is clicked or sent.");
+        var test = Section("Try It", "Checks this condition now without running anything. Element checks use the page open in the Studio. Type example values for the rest (one per line); nothing is clicked or sent.");
         var referenced = c.Branches.SelectMany(b => Rules(b.When)).SelectMany(r => WorkflowVariables.ReferencedNames(r.Left + " " + r.Right + " " + r.Right2 + " " + r.Selector))
             .Where(n => !_host.SessionVariables.ContainsKey(n)).Distinct().ToList();
         var values = new TextBox

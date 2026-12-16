@@ -72,7 +72,7 @@ public partial class BrowserSettingsWindow
         Update();
         var first = new PasswordBox(); var second = new PasswordBox();
         panel.Children.Add(Label("Password")); panel.Children.Add(first);
-        panel.Children.Add(Label("Type the password again")); panel.Children.Add(second);
+        panel.Children.Add(Label("Type The Password Again")); panel.Children.Add(second);
         panel.Children.Add(Text($"At least {SettingsPackage.MinimumPasswordLength} characters. Without the password the file cannot be opened, and it cannot be recovered.", muted: true));
         var error = ErrorText(); panel.Children.Add(error);
         (SettingsPackageContents, string)? result = null;
@@ -166,13 +166,13 @@ public partial class BrowserSettingsWindow
         var dialog = PackageDialog("Import Settings Package");
         var panel = new StackPanel { Margin = new Thickness(20) };
         panel.Children.Add(Text($"This package holds {plan.Counts.Describe()}.", muted: false));
-        panel.Children.Add(Label("What will happen"));
+        panel.Children.Add(Label("What Will Happen"));
         panel.Children.Add(Text(plan.Summary(), muted: false));
         var keepBoth = new RadioButton { Content = "Keep both: the imported one gets a new name, for example \"(imported)\"", IsChecked = true, GroupName = "PackageConflicts", Margin = new Thickness(0, 6, 0, 0) };
         var replace = new RadioButton { Content = "Replace the one here with the imported one", GroupName = "PackageConflicts", Margin = new Thickness(0, 6, 0, 0) };
         if (plan.Count(ImportStatus.Conflict) > 0)
         {
-            panel.Children.Add(Label("Same name, different settings"));
+            panel.Children.Add(Label("Same Name, Different Settings"));
             foreach (var r in new[] { keepBoth, replace }) { r.SetResourceReference(ForegroundProperty, "Text"); panel.Children.Add(r); }
             panel.Children.Add(Text("A VPN configuration that is connected now is never replaced; it keeps both.", muted: true));
         }

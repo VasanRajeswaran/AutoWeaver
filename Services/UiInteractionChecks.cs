@@ -17,6 +17,13 @@ namespace AutoWeaver.Services;
 /// </summary>
 public static class UiInteractionChecks
 {
+    public static async Task<bool> RunCleanupOnlyAsync(string file)
+    {
+        var (ok, detail) = await CleanupDialogAsync();
+        File.WriteAllText(file, $"{(ok ? "PASS" : "FAIL")} cleanup selection, exhaustive scroll removal and undo: {detail}");
+        return ok;
+    }
+
     public static async Task<bool> RunAsync(string resultFile)
     {
         var lines = new List<string>(); var passed = true;
@@ -40,9 +47,9 @@ public static class UiInteractionChecks
         await Check("Steps editor › Step tools (gear): Auto Group Steps by Page makes Page 1/Page 2 in different colours; F2 renames in place (Enter saves, empty refused, Escape cancels); an edit withdraws Undo auto-grouping; Clean Up Steps… removes only the High suggestions, Undo clean-up restores the exact list, and a later step edit withdraws it", StepToolsAsync);
         await Check("Steps editor › Steps tab header: at every side-panel width (720 down to the 280 minimum) a three-digit step count stays fully visible (the icon goes first, then the label, kept as the tooltip); while a workflow runs the selected step is green and the status bar shows a turning spinner instead of the play icon", StepsTabAndRunLookAsync);
         await Check("Steps editor › right-click Expand / Collapse: \"This Group\" folds only the selected step's group and \"All Groups\" every group; items that would change nothing are disabled with the reason; switching workflows and back restores the selection (format 4)", GroupFoldMenuAsync);
-        await Check("Steps editor › Step tools with no steps: both tools disabled with the reason; the setting groups only the steps a finished recording made", StepToolsDisabledAndAutoAfterRecordingAsync);
+        await Check("Steps editor › Step tools with no steps: step-dependent tools disabled with the reason; workflow manager remains available; the setting groups only the steps a finished recording made", StepToolsDisabledAndAutoAfterRecordingAsync);
         await Check("Clean up workflow dialog: High suggestions pre-ticked, Medium not; Select none disables Remove; selecting a row highlights the step; Cancel changes nothing; an empty result says \"No unnecessary steps found.\"", CleanupDialogAsync);
-        await Check("File › Export for Earlier Version: the menu item (Title Case, no dots) confirms what is left out, writes format 2 that the rules of 0.20.1 and earlier open, and leaves the library file as it was", ExportEarlierVersionAsync);
+        await Check("Legacy export handler remains hidden beside the simplified File menu and confirms what is left out, writes format 2 that the rules of 0.20.1 and earlier open, and leaves the library file as it was", ExportEarlierVersionAsync);
         lines.Add(passed ? "ALL PASSED" : "SOME FAILED");
         File.WriteAllLines(resultFile, lines);
         return passed;
@@ -63,11 +70,11 @@ public static class UiInteractionChecks
             {
                 await Settle(200);
                 All<PasswordBox>(editor).First().Password = "sk-ui-check-key-4321";
-                Click(ButtonNamed(editor, "Read models"));
+                Click(ButtonNamed(editor, "Read Models"));
                 for (var i = 0; i < 40 && !All<TextBlock>(editor).Any(t => t.Text.Contains("models found")); i++) await Settle(100);
                 var model = All<ComboBox>(editor).First(c => c.IsEditable);
                 editorNotes = $"model list read: {All<TextBlock>(editor).Any(t => t.Text.Contains("models found"))}, model '{model.Text}'";
-                Click(ButtonNamed(editor, "Save and test"));
+                Click(ButtonNamed(editor, "Save And Test"));
             }
             catch (Exception ex) { editorNotes = "editor script failed: " + ex.Message; editor.Close(); }
         };
@@ -104,7 +111,7 @@ public static class UiInteractionChecks
         var (_, value) = await WithDialog(window, async () =>
         {
             var warning = All<TextBlock>(window).Any(t => t.Text.StartsWith("No protected connection is available"));
-            Click(ButtonNamed(window, "Test connection"));
+            Click(ButtonNamed(window, "Test Connection"));
             await Settle(400);
             return (Field<TextBlock>(window, "_status").Text, warning);
         });
@@ -119,7 +126,7 @@ public static class UiInteractionChecks
         var (result, _) = await WithDialog(window, async () =>
         {
             All<RadioButton>(window).First(r => TextOf(r.Content) == "Fail the step").IsChecked = true;
-            Click(ButtonNamed(window, "Add rule")); await Settle();
+            Click(ButtonNamed(window, "Add Rule")); await Settle();
             var rules = Field<System.Collections.ObjectModel.ObservableCollection<ConsolePolicyWindow.RuleRow>>(window, "_rules");
             rules[^1].Contains = "ResizeObserver loop"; rules[^1].Action = "ignore";
             Click(ButtonNamed(window, "Save")); await Settle();
@@ -242,7 +249,7 @@ public static class UiInteractionChecks
             var gear = (Button)window.FindName("StepToolsButton");
             var list = (ListBox)window.FindName("StepsList");
             bool Offers(string header) { Click(gear); var found = gear.ContextMenu!.Items.OfType<MenuItem>().Any(i => (i.Header as string)?.Replace("_", "") == header); gear.ContextMenu.IsOpen = false; return found; }
-            var named = AutomationProperties.GetName(gear) == "Step tools" && gear.ToolTip is string tip && tip.Contains("Clean Up Steps", StringComparison.Ordinal);
+            var named = AutomationProperties.GetName(gear) == "Step Tools" && gear.ToolTip is string tip && tip.Contains("Clean Up Steps", StringComparison.Ordinal);
             // Every step below waits for the condition it then asserts (polling every 50 ms, up to 5 s), never a fixed delay.
             bool MenuOpen() => gear.ContextMenu?.IsOpen == true;
             Click(gear); var open = await WaitUntil(MenuOpen);
@@ -260,7 +267,7 @@ public static class UiInteractionChecks
             TextBox? RenameBox() => All<TextBox>(list).FirstOrDefault(t => t.Name == "GroupRenameBox" && t.Visibility == Visibility.Visible);
             await WaitUntil(() => RenameBox() != null);
             var box = RenameBox();
-            var boxOk = box != null && box.Text == "Page 2" && AutomationProperties.GetName(box) == "Group name";
+            var boxOk = box != null && box.Text == "Page 2" && AutomationProperties.GetName(box) == "Group Name";
             if (box == null) return (false, "F2 on a grouped step did not show the group name box within 5 s");
             box.Text = "Checkout"; Press(box, Key.Enter, Keyboard.KeyDownEvent);
             bool Renamed() => flow.Groups[1].Name == "Checkout" && box.Visibility == Visibility.Collapsed && flow.Steps[5].GroupHeader.StartsWith("Checkout", StringComparison.Ordinal);
@@ -300,7 +307,7 @@ public static class UiInteractionChecks
             // Clean Up Steps…: the High suggestions are applied (as the dialog pre-ticks them), then undone exactly.
             var original = flow.Steps.ToList();
             IReadOnlyList<CleanupSuggestion>? offered = null;
-            window.CleanupChooserForChecks = s => { offered = s; return s.Where(x => x.Confidence == CleanupConfidence.High).ToList(); };
+            window.CleanupChooserForChecks = s => { offered = s; return s.Where(x => x.StepId == original[1].Id).ToList(); };
             Click(gear); await WaitUntil(MenuOpen);
             MenuItemNamed(gear.ContextMenu!, "Clean Up Steps").RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
             gear.ContextMenu!.IsOpen = false;
@@ -436,8 +443,8 @@ public static class UiInteractionChecks
             Click(gear); await WaitUntil(() => gear.ContextMenu?.IsOpen == true);
             var items = gear.ContextMenu!.Items.OfType<MenuItem>().ToList();
             gear.ContextMenu.IsOpen = false;
-            disabledOk = gear.IsEnabled && items.Count == 2 && items.All(i => !i.IsEnabled && i.ToolTip is string t && t.Contains("no steps", StringComparison.Ordinal) && ToolTipService.GetShowOnDisabled(i));
-            tipText = items.FirstOrDefault()?.ToolTip as string ?? "";
+            disabledOk = gear.IsEnabled && items.Count >= 6 && items.Single(i => TextOf(i.Header).StartsWith("Workflow Manager")).IsEnabled && items.Where(i => !TextOf(i.Header).StartsWith("Workflow Manager")).All(i => !i.IsEnabled && i.ToolTip is string t && t.Contains("no steps", StringComparison.Ordinal) && ToolTipService.GetShowOnDisabled(i));
+            tipText = items.FirstOrDefault(i=>TextOf(i.Header).Contains("Clean Up"))?.ToolTip as string ?? "";
         }
         finally { empty.Close(); }
         // The setting: after a recording finishes, only the steps it recorded are grouped.
@@ -456,7 +463,7 @@ public static class UiInteractionChecks
             bool AutoOk() => earlier.GroupId == "" && flow.Groups.Count == 2 && flow.Steps.Skip(1).All(s => s.GroupId.Length > 0) && settings.AutoGroupStepsByPage;
             await WaitUntil(AutoOk);
             var autoOk = AutoOk();
-            return (disabledOk && autoOk, $"empty workflow: both tools disabled with a reason ({tipText}) {disabledOk}; auto-group after recording (earlier step untouched, setting ticked) {autoOk}");
+            return (disabledOk && autoOk, $"empty workflow: step-dependent tools disabled with a reason ({tipText}) {disabledOk}; auto-group after recording (earlier step untouched, setting ticked) {autoOk}");
         }
         finally { window.Close(); }
     }
@@ -477,8 +484,9 @@ public static class UiInteractionChecks
             var item = (MenuItem)window.FindName("ExportEarlierMenuItem");
             var header = (item.Header as string ?? "").Replace("_", "");
             var file = item.Parent as MenuItem;
-            var placed = file != null && (file.Header as string) == "_File" && file.Items.IndexOf(item) == file.Items.OfType<object>().ToList().FindIndex(i => i is MenuItem m && (m.Header as string) == "_Export Workflow…") + 1;
-            var wording = header == "Export for Earlier Version…";
+            var placed = file != null && (file.Header as string) == "_File" && item.Visibility == Visibility.Collapsed
+                && file.Items.OfType<MenuItem>().Any(m=>TextOf(m.Header).Replace("_","")=="Save Workflow As…" && m.Visibility==Visibility.Visible);
+            var wording = header == "Export For Earlier Version…";
             var path = Path.Combine(TestIsolation.Root ?? Path.GetTempPath(), "ui-earlier-export", "earlier.json");
             if (File.Exists(path)) File.Delete(path);
             window.ExportPathForChecks = () => path;
@@ -494,7 +502,7 @@ public static class UiInteractionChecks
             var kept = earlier != null && earlier.Version == 2 && earlier.Steps.Select(s => s.Id).SequenceEqual(flow.Steps.Select(s => s.Id)) && earlier.Groups.Single().Name == "Basket";
             var library = group.Collapsed && flow.Editor != null && flow.LastRun != null && flow.Version == WorkflowStore.FileVersion;
             return (placed && wording && asked && says && written && kept && library,
-                $"after File › Export {placed}; wording '{header}' {wording}; confirmation shown {asked} and says what is left out {says}; written {written}; read by the earlier rules as format {earlier?.Version} with every step and the group {kept}; open workflow unchanged {library}");
+                $"hidden legacy handler and visible Save Workflow As {placed}; wording '{header}' {wording}; confirmation shown {asked} and says what is left out {says}; written {written}; read by the earlier rules as format {earlier?.Version} with every step and the group {kept}; open workflow unchanged {library}");
         }
         finally { UiDialog.SuppressForChecks = suppressed; window.Close(); }
     }
@@ -504,22 +512,40 @@ public static class UiInteractionChecks
         var flow = TwoPageWorkflow();
         flow.Steps.Insert(4, new WorkflowStep { Kind = "move", Label = "Hover Menu", Selector = "#menu", Url = "https://shop.example/" });
         flow.Steps.Insert(5, new WorkflowStep { Kind = "fill", Label = "Fill Name", Selector = "#name", Value = "x", Url = "https://shop.example/" });
+        // Explicit scroll removal must be complete in one pass, including first, last, disabled and nested steps.
+        var nest = new StepNest { Name = "Scroll nest" };
+        var group = new StepGroup { Name = "Scroll group" };
+        var scrolls = new Workflow { Nests = [nest], Groups = [group], Steps = new()
+        {
+            new() { Kind = "scroll", GroupId = group.Id },
+            new() { Kind = "scroll", GroupId = group.Id, NestId = nest.Id, Enabled = false },
+            new() { Kind = "click", Selector = "#target" },
+            new() { Kind = "scroll" }
+        }};
+        var ids = scrolls.Steps.Select(s => s.Id).ToArray();
+        var review = WorkflowCleanup.Review(scrolls);
+        if (review.Count(s => s.Rule == WorkflowCleanup.RecordedScroll) != 3) throw new Exception("Scroll review omitted a step.");
+        var snapshot = WorkflowCleanup.Apply(scrolls, review);
+        if (snapshot.Removed != 3 || scrolls.Steps.Any(s => s.Kind == "scroll") || WorkflowCleanup.Review(scrolls).Any(s => s.Rule == WorkflowCleanup.RecordedScroll)) throw new Exception("Explicit scroll removal needs another pass.");
+        scrolls.Nests.Clear();
+        WorkflowCleanup.Undo(scrolls, snapshot);
+        if (!scrolls.Steps.Select(s => s.Id).SequenceEqual(ids) || scrolls.Nests.Single() != nest) throw new Exception("Cleanup undo lost order or nest.");
         var suggestions = WorkflowCleanup.Analyze(flow);
         var highlighted = new List<WorkflowStep>();
-        var dialog = new CleanupWindow(flow, suggestions, highlighted.Add);
+        var dialog = new CleanupWindow(flow, suggestions, highlighted.Add) { Height = 900 };
         var (result, detail) = await WithDialog(dialog, async () =>
         {
             var boxes = All<CheckBox>(dialog).ToList();
             var apply = ButtonNamed(dialog, "Remove");
             var ticks = string.Join("", boxes.Select(b => b.IsChecked == true ? "x" : "-"));
-            var preTicked = boxes.Count == suggestions.Count && suggestions.Select((s, i) => (s.Confidence == CleanupConfidence.High) == (boxes[i].IsChecked == true)).All(x => x);
+            var preTicked = boxes.Count == suggestions.Count && suggestions.GroupBy(s => s.Rule).SelectMany(g => g).Select((s, i) => (s.Confidence == CleanupConfidence.High) == (boxes[i].IsChecked == true)).All(x => x);
             var label = TextOf(apply.Content);
-            Click(ButtonNamed(dialog, "Select _none")); await Settle();
+            Click(ButtonNamed(dialog, "Select _None")); await Settle();
             var none = !apply.IsEnabled;
-            Click(ButtonNamed(dialog, "Select _all")); await Settle();
+            Click(ButtonNamed(dialog, "Select _All")); await Settle();
             var all = TextOf(apply.Content) == $"Remove {suggestions.Count} steps";
             var list = All<ListBox>(dialog).Single();
-            list.SelectedIndex = 0; await Settle();
+            list.SelectedItem = list.Items.Cast<ListBoxItem>().First(i => i.Tag is WorkflowStep); await Settle();
             var highlight = highlighted.Count == 1 && highlighted[0].Id == suggestions[0].StepId;
             var named = boxes.All(b => AutomationProperties.GetName(b).StartsWith("Remove step", StringComparison.Ordinal) || AutomationProperties.GetName(b).StartsWith("Merge step", StringComparison.Ordinal));
             Click(ButtonNamed(dialog, "Cancel"));
@@ -736,13 +762,22 @@ public static class UiInteractionChecks
     {
         if (!TestIsolation.Active || string.Equals(Path.GetFullPath(EngineStore.Root), Path.GetFullPath(EngineStore.RealRoot), StringComparison.OrdinalIgnoreCase))
             return (false, "not an isolated test engines folder: refused");
-        var sample = new EngineManifest { LastCheck = DateTimeOffset.UtcNow.AddMinutes(-5) };
+        var installs=0; var previousInstall=EngineUpdatesWindow.StartInstall;
+        EngineStore.Save(new EngineManifest());
+        EngineUpdatesWindow.StartInstall=()=>installs++;
+        var missing=new EngineUpdatesWindow();Offscreen(missing);
+        try {missing.Show();await Settle(200);Click(ButtonNamed(missing,"Install"));await Settle(100);}
+        finally {missing.Close();EngineUpdatesWindow.StartInstall=previousInstall;}
+        var installedBrowser=Path.Combine(EngineStore.Root,"ui-browser.stub");var installedStudio=Path.Combine(EngineStore.Root,"ui-studio.stub");
+        File.WriteAllText(installedBrowser,"UI fixture only; never executed");File.WriteAllText(installedStudio,"UI fixture only; never executed");
+        var rejectedVersion=(Version.Parse(EngineInstaller.BrowserVersion).Major+1)+".0.0.0";
+        var sample = new EngineManifest { LastCheck = DateTimeOffset.UtcNow.AddMinutes(-5), TestNewerVersions = true };
         sample.Component(EngineStore.Patchright).Active = new() { Version = "1.64.1" }; sample.Component(EngineStore.Patchright).LatestSeen = "1.64.1";
-        sample.Component(EngineStore.Browser).Active = new() { Version = "156.0.8078.4", Source = "Chrome for Testing" };
+        sample.Component(EngineStore.Browser).Active = new() { Version = EngineInstaller.BrowserVersion, Path=installedBrowser, Source = "Chrome for Testing" };
         sample.Component(EngineStore.Browser).Previous = new() { Version = "155.0.7990.12", Source = "Chrome for Testing" };
-        sample.Component(EngineStore.Browser).LatestSeen = "157.0.8103.78";
-        sample.Component(EngineStore.WebView2).Active = new() { Version = "157.0.4341.60" }; sample.Component(EngineStore.WebView2).LatestSeen = "157.0.4341.60";
-        sample.History.Add(new() { At = DateTimeOffset.UtcNow.AddHours(-1), Component = EngineStore.Browser, Version = "157.0.8103.78", Result = "rejected", Reason = "Compatibility tests failed: engine: passed; worker: failed" });
+        sample.Component(EngineStore.Browser).LatestSeen = rejectedVersion;
+        sample.Component(EngineStore.WebView2).Active = new() { Version = EngineInstaller.StudioVersion, Path=installedStudio }; sample.Component(EngineStore.WebView2).LatestSeen = EngineInstaller.StudioVersion;
+        sample.History.Add(new() { At = DateTimeOffset.UtcNow.AddHours(-1), Component = EngineStore.Browser, Version = rejectedVersion, Result = "rejected", Reason = "Compatibility tests failed: engine: passed; worker: failed" });
         EngineStore.Save(sample);
         var calls = new List<bool>();
         var previous = AutoWeaver.EngineUpdatesWindow.StartUpdate;
@@ -757,9 +792,9 @@ public static class UiInteractionChecks
             var back = All<Button>(window).Any(b => TextOf(b.Content) == "Go back to 155.0.7990.12");
             Click(retry); await Settle(300);
             var after = Texts();
-            var ok = before.Contains("157.0.8103.78 was not installed") && before.Contains("Why: The server worker test failed.") && back
+            var ok = installs==1 && before.Contains(rejectedVersion+" was not installed") && before.Contains("Why: The server worker test failed.") && back
                 && calls.SequenceEqual([true]) && after.Contains("Checking for updates");
-            return (ok, $"banner shows the rejection: {before.Contains("was not installed")}; reason in words: {before.Contains("server worker test failed")}; go-back button: {back}; Try again → update started {calls.Count}× (forced: {calls.FirstOrDefault()}); then shows \"Checking for updates…\": {after.Contains("Checking for updates")}");
+            return (ok, $"install clicked once without downloading: {installs==1}; banner shows the rejection: {before.Contains("was not installed")}; reason in words: {before.Contains("server worker test failed")}; go-back button: {back}; Try again → update started {calls.Count}× (forced: {calls.FirstOrDefault()}); then shows \"Checking for updates…\": {after.Contains("Checking for updates")}");
         }
         finally { window.Close(); AutoWeaver.EngineUpdatesWindow.StartUpdate = previous; }
     }

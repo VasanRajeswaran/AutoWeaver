@@ -15,7 +15,7 @@ public enum BrowserLifecycleState { NotStarted, Starting, Ready, Active, Idle, P
 /// </summary>
 public sealed class BrowserLifecycle
 {
-    private readonly Func<CancellationToken, Task> _start;
+    private readonly Func<string,CancellationToken, Task> _start;
     private readonly Func<Task> _stop;
     private readonly Func<bool> _sessionNeeded;
     private readonly Func<bool> _enabled;
@@ -26,6 +26,9 @@ public sealed class BrowserLifecycle
     private BrowserLifecycleState _state = BrowserLifecycleState.NotStarted;
 
     public BrowserLifecycle(string name, Func<CancellationToken, Task> start, Func<Task> stop, Func<bool> sessionNeeded, TimeSpan grace, Func<bool>? enabled = null)
+        : this(name, (_, token) => start(token), stop, sessionNeeded, grace, enabled) { }
+
+    internal BrowserLifecycle(string name, Func<string,CancellationToken, Task> start, Func<Task> stop, Func<bool> sessionNeeded, TimeSpan grace, Func<bool>? enabled = null)
     {
         Name = name; _start = start; _stop = stop; _sessionNeeded = sessionNeeded; Grace = grace; _enabled = enabled ?? (() => true);
     }
@@ -104,12 +107,16 @@ public sealed class BrowserLifecycle
 
     private async Task StartCoreAsync(string purpose)
     {
+        // Publish the in-flight task before invoking the host. A synchronous return or throw
+        // must not assign a completed task back over the finally block's null.
+        await Task.Yield();
         var context = SynchronizationContext.Current;
+        LastFault = null;
         Move(BrowserLifecycleState.Starting);
         Log?.Invoke($"{Name} browser: starting ({purpose}).");
         try
         {
-            await _start(CancellationToken.None);
+            await _start(purpose,CancellationToken.None);
             Starts++;
             Move(BrowserLifecycleState.Ready);
             Log?.Invoke($"{Name} browser: ready.");
@@ -186,6 +193,8 @@ public sealed class BrowserLifecycle
 
     private async Task StopCoreAsync(string why)
     {
+        // As with start, the callback can complete synchronously or re-enter AcquireAsync.
+        await Task.Yield();
         Move(BrowserLifecycleState.Stopping);
         Log?.Invoke($"{Name} browser: releasing ({why}).");
         try

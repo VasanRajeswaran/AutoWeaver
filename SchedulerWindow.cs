@@ -62,14 +62,14 @@ public sealed class SchedulerWindow : Window
     private readonly ISchedulerHost _host;
     private readonly RandomDailyScheduler _planner = new();
     private readonly StackPanel _cards = new();
-    private readonly TextBlock _cardsTitle = Heading("Your schedules");
+    private readonly TextBlock _cardsTitle = Heading("Your Schedules");
     private readonly Border _empty = new();
     private readonly StackPanel _hero = new();
     private readonly WeekTimeline _timeline = new();
     private readonly WrapPanel _legend = new() { Margin = new Thickness(76, 6, 0, 0) };
     private readonly StackPanel _upcoming = new();
     private readonly TextBlock _status = new() { TextWrapping = TextWrapping.Wrap, FontSize = 12, VerticalAlignment = VerticalAlignment.Center };
-    private readonly Border _workerStrip = new() { CornerRadius = new CornerRadius(8), BorderThickness = new Thickness(1), Padding = new Thickness(12, 7, 8, 7), Margin = new Thickness(28, 16, 28, 0) };
+    private readonly Border _workerStrip = new() { CornerRadius = new CornerRadius(8), BorderThickness = new Thickness(1), Padding = new Thickness(12, 7, 8, 7), Margin = new Thickness(22, 14, 22, 0) };
     private readonly FluentIcon _workerIcon = new() { Data = Glyph("server_20_regular"), Size = 16, Margin = new Thickness(0, 0, 10, 0) };
     private readonly TextBlock _workerStatus = new() { TextWrapping = TextWrapping.Wrap, FontSize = 12, VerticalAlignment = VerticalAlignment.Center };
     private readonly Button _workerInstall = new() { Margin = new Thickness(6, 0, 0, 0) };
@@ -87,16 +87,11 @@ public sealed class SchedulerWindow : Window
     private static Geometry Glyph(string name) => (Geometry)Application.Current.Resources["Fi." + name];
     /// <summary>Button content: an icon and a label.</summary>
     internal static FrameworkElement IconText(string icon, string text, double size = 15)
-    {
-        var row = new StackPanel { Orientation = Orientation.Horizontal };
-        row.Children.Add(new FluentIcon { Data = Glyph(icon), Size = size, Margin = new Thickness(0, 0, text.Length == 0 ? 0 : 7, 0) });
-        if (text.Length > 0) row.Children.Add(new TextBlock { Text = text, VerticalAlignment = VerticalAlignment.Center });
-        return row;
-    }
+        => UiTheme.IconLabel(icon, text, size);
     /// <summary>A small rounded status label in its colour.</summary>
     internal static Border Pill(string text, Brush brush) => new()
     {
-        CornerRadius = new CornerRadius(3), Padding = new Thickness(6, 1, 6, 2), VerticalAlignment = VerticalAlignment.Center, Background = Soft(brush),
+        CornerRadius = new CornerRadius(6), Padding = new Thickness(8, 3, 8, 3), VerticalAlignment = VerticalAlignment.Center, Background = Soft(brush),
         Child = new TextBlock { Text = text, FontSize = 11, FontWeight = FontWeights.SemiBold, Foreground = brush }
     };
     private static Border Card(UIElement child, Thickness? padding = null)
@@ -117,25 +112,24 @@ public sealed class SchedulerWindow : Window
         WindowStartupLocation = WindowStartupLocation.CenterOwner; ShowInTaskbar = false;
 
         // Header: icon, title and the main actions.
-        var header = new DockPanel { Margin = new Thickness(28, 22, 28, 0) };
+        var header = new DockPanel { Margin = new Thickness(22, 18, 22, 0) };
         var actions = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
         var import = new Button { Content = IconText("arrow_import_20_regular", "Import"), Margin = new Thickness(0, 0, 8, 0), ToolTip = "Import schedules from a .weaver file" };
-        _exportAll.Content = IconText("arrow_export_ltr_20_regular", "Export all"); _exportAll.ToolTip = "Export every schedule to one .weaver file";
-        var create = new Button { Content = IconText("calendar_add_20_regular", "New schedule") }; create.SetResourceReference(StyleProperty, "Primary");
+        _exportAll.Content = IconText("arrow_export_ltr_20_regular", "Export All"); _exportAll.ToolTip = "Export every schedule to one .weaver file";
+        var create = new Button { Content = IconText("calendar_add_20_regular", "New Schedule") }; create.SetResourceReference(StyleProperty, "Primary");
         import.Click += (_, _) => Guard(Import); _exportAll.Click += (_, _) => Guard(() => Export(_host.Schedules.ToList()));
         create.Click += (_, _) => Guard(() => Edit(null));
         actions.Children.Add(import); actions.Children.Add(_exportAll); actions.Children.Add(create);
         DockPanel.SetDock(actions, Dock.Right); header.Children.Add(actions);
-        var titles = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
-        titles.Children.Add(UiTheme.PageTitle("Schedules"));
-        titles.Children.Add(new TextBlock { Text = "A workflow can have several schedules. Clashing schedules cannot be turned on, and one run happens at a time.", Foreground = MutedBrush, Margin = new Thickness(0, 2, 0, 0) });
-        header.Children.Add(titles);
+        header.Children.Add(UiTheme.WorkspaceHeader("calendar_clock_20_regular","Scheduler",
+            "Only one workflow runs at a time. Resolve overlapping schedules before enabling them."));
+        System.Windows.Automation.AutomationProperties.SetName(_workerCheck,"Refresh worker status");
 
         // Server worker: one coloured strip.
         var workerRow = new DockPanel { LastChildFill = true };
         var workerButtons = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
         _workerCheck.Content = IconText("arrow_sync_20_regular", "", 14);
-        _workerStart.Content = IconText("play_20_regular", "Start worker", 14);
+        _workerStart.Content = IconText("play_20_regular", "Start Worker", 14);
         foreach (var button in new[] { _workerStart, _workerInstall, _workerCheck }) { button.SetResourceReference(StyleProperty, "Subtle"); workerButtons.Children.Add(button); }
         DockPanel.SetDock(workerButtons, Dock.Right); workerRow.Children.Add(workerButtons);
         DockPanel.SetDock(_workerIcon, Dock.Left); workerRow.Children.Add(_workerIcon); workerRow.Children.Add(_workerStatus);
@@ -145,32 +139,35 @@ public sealed class SchedulerWindow : Window
         _workerCheck.Click += (_, _) => _ = RefreshWorkerAsync();
 
         // Body: schedule cards on the left; next run, the week and upcoming runs on the right.
-        var body = new Grid { Margin = new Thickness(28, 18, 28, 0) };
+        var body = new Grid { Margin = new Thickness(22, 16, 16, 0) };
         body.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star), MinWidth = 360 });
-        body.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(24) });
+        body.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(12) });
         body.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1.2, GridUnitType.Star), MinWidth = 400 });
         var left = new DockPanel();
         DockPanel.SetDock(_cardsTitle, Dock.Top); left.Children.Add(_cardsTitle);
         var cardList = new StackPanel(); cardList.Children.Add(_cards); cardList.Children.Add(_empty);
         left.Children.Add(new ScrollViewer { Content = cardList, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Padding = new Thickness(0, 0, 8, 0) });
         var right = new StackPanel();
-        right.Children.Add(Heading("Next run"));
-        right.Children.Add(Card(_hero, new Thickness(18, 14, 18, 14)));
-        right.Children.Add(Heading("This week", top: 18));
+        right.Children.Add(Heading("Next Run"));
+        var nextCard = Card(_hero, new Thickness(18, 14, 18, 14));
+        nextCard.Background = UiTheme.BackgroundFor(UiStatus.Accent);
+        nextCard.BorderBrush = Soft(Accent, 0x44);
+        right.Children.Add(nextCard);
+        right.Children.Add(Heading("This Week", top: 18));
         var week = new StackPanel(); week.Children.Add(_timeline); week.Children.Add(_legend);
         right.Children.Add(Card(week, new Thickness(12, 12, 16, 12)));
-        right.Children.Add(Heading("Upcoming runs", top: 18));
+        right.Children.Add(Heading("Upcoming Runs", top: 18));
         right.Children.Add(Card(_upcoming, new Thickness(16, 6, 16, 12)));
         var rightScroll = new ScrollViewer { Content = right, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Padding = new Thickness(0, 0, 8, 0) };
         Grid.SetColumn(rightScroll, 2);
         body.Children.Add(left); body.Children.Add(rightScroll);
 
-        var footer = new DockPanel { Margin = new Thickness(28, 10, 28, 14) };
+        var footer = new DockPanel { Margin = new Thickness(22, 12, 22, 12) };
         var close = new Button { Content = "Close", IsCancel = true, MinWidth = 96 }; close.Click += (_, _) => Close();
         DockPanel.SetDock(close, Dock.Right); footer.Children.Add(close);
         var pauseLimit = PauseLimitChoice(); DockPanel.SetDock(pauseLimit, Dock.Left); footer.Children.Add(pauseLimit);
         footer.Children.Add(_status);
-        var footerBorder = new Border { Child = footer, BorderBrush = LineBrush, BorderThickness = new Thickness(0, 1, 0, 0), Margin = new Thickness(0, 14, 0, 0) };
+        var footerBorder = new Border { Background = UiTheme.Chrome, Child = footer, BorderBrush = LineBrush, BorderThickness = new Thickness(0, 1, 0, 0), Margin = new Thickness(0, 14, 0, 0) };
 
         var layout = new DockPanel();
         DockPanel.SetDock(header, Dock.Top); DockPanel.SetDock(_workerStrip, Dock.Top); DockPanel.SetDock(footerBorder, Dock.Bottom);
@@ -185,7 +182,7 @@ public sealed class SchedulerWindow : Window
     }
 
     private static TextBlock Heading(string text, double top = 0) => new()
-    { Text = text, FontSize = 12, FontWeight = FontWeights.SemiBold, Foreground = MutedBrush, Margin = new Thickness(2, top, 0, 8) };
+    { Text = text, FontSize = 14, FontWeight = FontWeights.SemiBold, Foreground = TextBrush, Margin = new Thickness(2, top, 0, 9) };
 
     private void Guard(Action action)
     {
@@ -237,26 +234,38 @@ public sealed class SchedulerWindow : Window
 
     // ---- Rendering ----
 
-    private string Key(IEnumerable<WorkflowSchedule> schedules) => string.Join("|", schedules.Select(s =>
-        $"{s.Id}:{s.WorkflowName}:{s.Enabled}:{s.PauseReason}:{s.NeedsReview}:{s.Revision}/{s.WorkerRevision}:{s.PlanDate}:{ScheduleText.Summary(s)}:{ScheduledRunRetry.RetriesOf(s)}:{string.Join(",", s.Slots.Select(slot => slot.DueAt.UtcTicks + "/" + slot.Status + "/" + slot.Message?.Length))}"
+    private string Key(IEnumerable<WorkflowSchedule> schedules, DateTimeOffset now) => string.Join("|", schedules.Select(s =>
+        $"{s.Id}:{s.WorkflowName}:{s.Enabled}:{s.PauseReason}:{s.NeedsReview}:{s.Revision}/{s.WorkerRevision}:{s.PlanDate}:{ScheduleText.Summary(s)}:{ScheduledRunRetry.RetriesOf(s)}:{string.Join(",", s.Slots.Select(slot => $"{slot.Id}/{slot.Revision}/{slot.DueAt.UtcTicks}/{slot.Status}/{slot.StartedAt?.UtcTicks}/{slot.CompletedAt?.UtcTicks}/{slot.HeldBehindRun}/{slot.Status==ScheduledRunStatus.Pending && slot.DueAt<=now}/{slot.Message}"))}"
             + $":{_details.Contains(s.Id)}:{_host.InWorkerQueue(s)}"
-        + (_host.ActiveRun(s) is { } run ? $":{run.Id}/{run.Status}/{run.PauseRequested}/{run.CancelRequested}/{run.Message}" : "")));
+        + (_host.ActiveRun(s) is { } run ? $":{run.Id}/{run.Status}/{run.StepIndex}/{run.StepTotal}/{run.PauseRequested}/{run.CancelRequested}/{run.Message}" : "")));
 
-    private void Render(bool force)
+    private long _timelineMinute = -1;
+    private string? _countdown;
+    internal void Render(bool force, DateTimeOffset? timestamp = null)
     {
         var schedules = _host.Schedules.OrderBy(s => s.WorkflowName, StringComparer.CurrentCultureIgnoreCase).ToList();
-        var zone = _planner.TimeZone; var now = DateTimeOffset.Now;
+        var zone = _planner.TimeZone; var now = timestamp ?? DateTimeOffset.Now;
         var today = DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(now, zone).DateTime);
-        var forecast = ScheduleForecast.Build(schedules, today, 7, zone);
-        // The timeline's "now" line and the countdown move; the cards and lists are rebuilt only when something changed.
-        _timeline.Show(forecast, schedules.Where(s => s.Enabled).Select(s => s.Id).ToList(), today, 7, zone, now);
-        RenderNext(schedules, now, zone);
         var status = _host.WorkerStatus;
-        var key = Key(schedules) + "#" + _worker?.IsActive + "#" + today + "#" + status?.IsRunning + "/" + status?.Message;
-        if (!force && key == _shownKey) return;
-        _shownKey = key;
+        var key = Key(schedules,now) + "#" + _worker?.IsActive + "#" + today + "#" + status?.IsRunning + "/" + status?.Message
+            + "/" + _host.PauseLimit + (_details.Count>0 ? $"/{status?.HeartbeatAt}/{status?.ActiveJobId}" : "");
+        var changed=force || key!=_shownKey;
+        var minute=now.UtcTicks/TimeSpan.TicksPerMinute;
+        var countdown=ScheduleForecast.Next(schedules) is { } next ? In(next.Run.DueAt-now) : "";
+        if(changed || countdown!=_countdown)
+        {
+            RenderNext(schedules,now,zone);
+            _countdown=countdown;
+        }
+        // A five-second poll rarely changes the seven-day forecast. Keep the timeline
+        // moving at minute resolution without rebuilding controls on idle polls.
+        if(!changed && minute==_timelineMinute) return;
+        var forecast = ScheduleForecast.Build(schedules, today, 7, zone);
+        _timeline.Show(forecast, schedules.Where(s => s.Enabled).Select(s => s.Id).ToList(), today, 7, zone, now);
+        _timelineMinute=minute;
+        if(!changed) return;
         _exportAll.IsEnabled = schedules.Count > 0;
-        _cardsTitle.Text = schedules.Count == 0 ? "Your schedules" : $"Your schedules · {schedules.Count}";
+        _cardsTitle.Text = schedules.Count == 0 ? "Your Schedules" : $"Your Schedules · {schedules.Count}";
         var active = schedules.Where(s => s.Enabled).Select(s => s.Id).ToList();
         _cards.Children.Clear();
         // The conflict manager (0.21): schedules that are on and clash (possible only for schedules turned on before it
@@ -274,15 +283,16 @@ public sealed class SchedulerWindow : Window
             _legend.Children.Add(ScheduleEditorWindow.LegendItem(ScheduleText.Name(schedule, schedules), WeekTimeline.ColorFor(active, schedule.Id), strong: true));
         _legend.Visibility = _legend.Children.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
         RenderUpcoming(forecast, active, now, zone, today);
+        _shownKey=key;
     }
 
     private FrameworkElement EmptyState()
     {
         var stack = new StackPanel { HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 28, 0, 28) };
         stack.Children.Add(new FluentIcon { Data = Glyph("calendar_clock_20_regular"), Size = 34, Foreground = DimBrush, HorizontalAlignment = HorizontalAlignment.Center });
-        stack.Children.Add(new TextBlock { Text = "No schedules yet", FontSize = 15, FontWeight = FontWeights.SemiBold, HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 10, 0, 4) });
+        stack.Children.Add(new TextBlock { Text = "No Schedules Yet", FontSize = 15, FontWeight = FontWeights.SemiBold, HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 10, 0, 4) });
         stack.Children.Add(new TextBlock { Text = "Choose a workflow and plan its week.", Foreground = MutedBrush, HorizontalAlignment = HorizontalAlignment.Center });
-        var create = new Button { Content = IconText("calendar_add_20_regular", "New schedule"), HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 14, 0, 0) };
+        var create = new Button { Content = IconText("calendar_add_20_regular", "New Schedule"), HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 14, 0, 0) };
         create.SetResourceReference(StyleProperty, "Primary"); create.Click += (_, _) => Guard(() => Edit(null));
         stack.Children.Add(create);
         var card = Card(stack); card.BorderBrush = DimBrush; card.BorderThickness = new Thickness(1);
@@ -332,9 +342,9 @@ public sealed class SchedulerWindow : Window
             sub = schedules.Any(s => s.Enabled) ? "Each day's random times are drawn when that day starts." : "Turn a schedule on to see its runs here.";
         }
         if (chip != null) { DockPanel.SetDock(chip, Dock.Right); top.Children.Add(chip); }
-        var line = new StackPanel { Orientation = Orientation.Horizontal };
+        var line = new DockPanel();
         line.Children.Add(new TextBlock { Text = big, FontSize = who != null && running == null ? 26 : 18, FontWeight = FontWeights.SemiBold, Foreground = bigBrush, VerticalAlignment = VerticalAlignment.Bottom });
-        line.Children.Add(new TextBlock { Text = sub, Foreground = MutedBrush, FontSize = 12.5, Margin = new Thickness(10, 0, 0, 4), VerticalAlignment = VerticalAlignment.Bottom, TextTrimming = TextTrimming.CharacterEllipsis });
+        line.Children.Add(new TextBlock { Text = sub, ToolTip = sub, Foreground = MutedBrush, FontSize = 12.5, Margin = new Thickness(10, 0, 0, 4), VerticalAlignment = VerticalAlignment.Bottom, TextTrimming = TextTrimming.CharacterEllipsis });
         top.Children.Add(line);
         _hero.Children.Add(top);
         var estimatedSlot = running?.Slots.FirstOrDefault(s => s.Status == ScheduledRunStatus.Running) ?? next?.Run;
@@ -343,9 +353,9 @@ public sealed class SchedulerWindow : Window
             _hero.Children.Add(UiTheme.Help("Estimated finish " + TimeZoneInfo.ConvertTime(targetFinish, zone).ToString("ddd HH:mm", CultureInfo.InvariantCulture) + " · approximate"));
         if (who != null)
         {
-            var name = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 6, 0, 0) };
+            var name = new DockPanel { Margin = new Thickness(0, 6, 0, 0) };
             name.Children.Add(new Border { Width = 9, Height = 9, CornerRadius = new CornerRadius(5), Background = new SolidColorBrush(WeekTimeline.ColorFor(active, who.Id)), Margin = new Thickness(0, 0, 8, 0), VerticalAlignment = VerticalAlignment.Center });
-            name.Children.Add(new TextBlock { Text = ScheduleText.Name(who, schedules), FontSize = 13.5, VerticalAlignment = VerticalAlignment.Center });
+            name.Children.Add(new TextBlock { Text = ScheduleText.Name(who, schedules), ToolTip = ScheduleText.Name(who,schedules), TextTrimming = TextTrimming.CharacterEllipsis, FontSize = 13.5, VerticalAlignment = VerticalAlignment.Center });
             _hero.Children.Add(name);
         }
     }
@@ -431,6 +441,7 @@ public sealed class SchedulerWindow : Window
         var top = new DockPanel();
         var toggle = new System.Windows.Controls.Primitives.ToggleButton { IsChecked = schedule.Enabled, ToolTip = schedule.Enabled ? "On: click to turn this schedule off" : "Off: click to turn this schedule on", Margin = new Thickness(10, 0, 0, 0) };
         toggle.SetResourceReference(StyleProperty, "Switch");
+        System.Windows.Automation.AutomationProperties.SetName(toggle, "Enable " + ScheduleText.Name(schedule,_host.Schedules));
         toggle.Click += (_, _) => Guard(() => Toggle(schedule));
         DockPanel.SetDock(toggle, Dock.Right); top.Children.Add(toggle);
         var pill = runPaused ? Pill("Run Paused", Warning) : running ? Pill("Running", Good) : needsAttention ? Pill("Paused", Warning) : !schedule.Enabled ? Pill("Off", MutedBrush) : null;
@@ -438,7 +449,7 @@ public sealed class SchedulerWindow : Window
         // The colour that ties the card to its row on the week timeline: a small square before the name (no stripe).
         var swatch = new Border { Width = 9, Height = 9, CornerRadius = new CornerRadius(2), Background = new SolidColorBrush(color), Margin = new Thickness(0, 1, 8, 0), VerticalAlignment = VerticalAlignment.Center };
         DockPanel.SetDock(swatch, Dock.Left); top.Children.Add(swatch);
-        top.Children.Add(new TextBlock { Text = ScheduleText.Name(schedule, _host.Schedules), FontSize = 14.5, FontWeight = FontWeights.SemiBold, Foreground = schedule.Enabled ? TextBrush : MutedBrush, TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center });
+        top.Children.Add(new TextBlock { Text = ScheduleText.Name(schedule, _host.Schedules), ToolTip = ScheduleText.Name(schedule,_host.Schedules), FontSize = 14.5, FontWeight = FontWeights.SemiBold, Foreground = schedule.Enabled ? TextBrush : MutedBrush, TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center });
         stack.Children.Add(top);
 
         var retries = ScheduledRunRetry.RetriesOf(schedule);
@@ -456,10 +467,9 @@ public sealed class SchedulerWindow : Window
             detail = $"Next run {When(nextRun.DueAt, zone, today)} · {left} left {(schedule.PlanDate == today ? "today" : "that day")}"; detailBrush = TextBrush;
         }
         else detail = schedule.PlanDate == today ? "Today's runs are finished." : "Run times are drawn when the next active day starts.";
-        // The next run (or why it is off) on the left; the actions on the same line, on the right.
-        var detailRow = new DockPanel { Margin = new Thickness(0, 6, 0, 0) };
-        var buttons = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Bottom, Margin = new Thickness(8, 0, -4, 0) };
-        DockPanel.SetDock(buttons, Dock.Right); detailRow.Children.Add(buttons);
+        // Keep progress and errors readable even when a running card has six commands.
+        var detailRow = new DockPanel { Margin = new Thickness(0, 8, 0, 0) };
+        var buttons = new WrapPanel { Margin = new Thickness(0, 8, 0, 0) };
         var icon = new FluentIcon { Data = Glyph(detailIcon), Size = 14, Foreground = detailBrush == TextBrush ? MutedBrush : detailBrush, Margin = new Thickness(0, 1, 7, 0), VerticalAlignment = VerticalAlignment.Center };
         DockPanel.SetDock(icon, Dock.Left); detailRow.Children.Add(icon);
         detailRow.Children.Add(new TextBlock { Text = detail, Foreground = detailBrush, FontSize = 12, TextWrapping = TextWrapping.Wrap, VerticalAlignment = VerticalAlignment.Center });
@@ -480,10 +490,13 @@ public sealed class SchedulerWindow : Window
             }
         }
         stack.Children.Add(details);
+        stack.Children.Add(new Border { Height=1, Margin=new Thickness(0,10,0,0), Background=UiTheme.Divider });
+        stack.Children.Add(buttons);
 
         void Action(string icon, string text, string style, Action click, string tip)
         {
-            var button = new Button { Content = IconText(icon, text, 14), Margin = new Thickness(2, 0, 0, 0), ToolTip = tip }; button.SetResourceReference(StyleProperty, style);
+            var button = new Button { Content = IconText(icon, text, 14), Margin = new Thickness(0, 0, 5, 4), Padding = new Thickness(8,3,8,3), MinHeight = 28, ToolTip = tip }; button.SetResourceReference(StyleProperty, style);
+            System.Windows.Automation.AutomationProperties.SetName(button, text.Length>0 ? text : tip);
             button.Click += (_, _) => Guard(click); buttons.Children.Add(button);
         }
         if (run != null && !run.CancelRequested)
@@ -495,15 +508,15 @@ public sealed class SchedulerWindow : Window
             else
                 Action("pause_circle_20_regular", "Pause", "Subtle", () => { _host.PauseRun(run); _host.Refresh(); Say($"'{schedule.WorkflowName}' pauses after its current step. Its browser stays open for up to {limit}.", null); },
                     $"Pause after the current step. The browser keeps its page; after {limit} paused, the run stops and its browser closes");
-            Action("stop_20_filled", "Stop", "Subtle", () => StopRun(schedule, run), "Stop this run now; its browser closes");
+            Action("stop_20_filled", "Stop", "Danger", () => StopRun(schedule, run), "Stop this run now; its browser closes");
         }
         Action("info_20_regular", _details.Contains(schedule.Id) ? "Hide Details" : "Details", "Subtle",
             () => { if (!_details.Remove(schedule.Id)) _details.Add(schedule.Id); }, "The Server Worker's plan for this schedule: revision, next run, pending runs, last result, worker sync and reasons");
-        Action("edit_20_regular", "Edit", "Subtle", () => Edit(schedule), "Change the days, runs, times and retries");
+        Action("edit_20_regular", "Edit", "SoftAction", () => Edit(schedule), "Change the days, runs, times and retries");
         Action("arrow_export_ltr_20_regular", "Export", "Subtle", () => Export([schedule]), "Export this schedule to a .weaver file");
-        Action("delete_20_regular", "", "Subtle", () => Delete(schedule), "Delete this schedule (the workflow is kept)");
+        Action("delete_20_regular", "", "Danger", () => Delete(schedule), "Delete this schedule (the workflow is kept)");
 
-        // A colour stripe on the left ties the card to its colour on the week timeline.
+        // Match the timeline swatch while keeping the warning border for paused schedules.
         var card = Card(stack, new Thickness(0));
         card.Margin = new Thickness(0, 0, 0, 10); card.Tag = schedule.Id;
         if (needsAttention) card.BorderBrush = Soft(Warning, 0x55);
@@ -650,7 +663,7 @@ public sealed class SchedulerWindow : Window
     /// <summary>Stops a schedule's current run, paused or not (0.20.5). Its browser closes; the schedule is paused for review.</summary>
     private void StopRun(WorkflowSchedule schedule, BackgroundJob run)
     {
-        if (UiDialog.Show(this, $"Stop the run of '{schedule.WorkflowName}' now?\n\nIts browser closes. Steps that already ran are not undone, and the schedule is paused so you can review it.", "Stop run", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes) return;
+        if (UiDialog.Show(this, $"Stop the run of '{schedule.WorkflowName}' now?\n\nIts browser closes. Steps that already ran are not undone, and the schedule is paused so you can review it.", "Stop Run", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes) return;
         _host.StopRun(run); _host.Refresh();
         Say($"Stopping the run of '{schedule.WorkflowName}'. Its browser is closing.", null);
     }
@@ -662,7 +675,7 @@ public sealed class SchedulerWindow : Window
         TimeSpan? current = null;
         try { current = _host.PauseLimit; } catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException or JsonException) { }
         if (current is not { } limit) { row.Visibility = Visibility.Collapsed; return row; }
-        row.Children.Add(new TextBlock { Text = "Longest pause", Foreground = MutedBrush, FontSize = 12, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 8, 0) });
+        row.Children.Add(new TextBlock { Text = "Longest Pause", Foreground = MutedBrush, FontSize = 12, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 8, 0) });
         var minutes = new[] { 5, 15, 30, 60, 120, 240 }.Append((int)Math.Round(limit.TotalMinutes)).Distinct().Order().ToList();
         var choice = new ComboBox { MinWidth = 104, ToolTip = "How long a paused run keeps its browser open. After this, the run stops and its browser closes." };
         foreach (var value in minutes) choice.Items.Add(new ComboBoxItem { Content = BackgroundJobPause.Describe(TimeSpan.FromMinutes(value)), Tag = value });
@@ -774,7 +787,7 @@ public sealed class SchedulerWindow : Window
 /// <summary>Export choices: whether the workflows travel with the schedules, and an optional password.</summary>
 public sealed class WeaverExportWindow : Window
 {
-    private readonly CheckBox _include = new() { Content = "Include the workflows themselves", Margin = new Thickness(0, 14, 0, 0) };
+    private readonly CheckBox _include = new() { Content = "Include The Workflows Themselves", Margin = new Thickness(0, 14, 0, 0) };
     private readonly PasswordBox _password = new() { Margin = new Thickness(0, 6, 0, 0) }, _confirm = new() { Margin = new Thickness(0, 6, 0, 0) };
     private readonly TextBlock _status = new() { TextWrapping = TextWrapping.Wrap, Foreground = new SolidColorBrush(UiTheme.C("Error")), Margin = new Thickness(0, 10, 0, 0) };
     public bool IncludeWorkflows => _include.IsChecked == true;
@@ -784,7 +797,7 @@ public sealed class WeaverExportWindow : Window
     {
         var muted = (Brush)Application.Current.Resources["Muted"];
         SetResourceReference(StyleProperty, typeof(Window));
-        Title = "AutoWeaver · Export schedules"; Width = 520; SizeToContent = SizeToContent.Height; ResizeMode = ResizeMode.NoResize;
+        Title = "AutoWeaver · Export Schedules"; Width = 520; SizeToContent = SizeToContent.Height; ResizeMode = ResizeMode.NoResize;
         WindowStartupLocation = WindowStartupLocation.CenterOwner; ShowInTaskbar = false;
         var panel = new StackPanel { Margin = new Thickness(24, 20, 24, 20) };
         panel.Children.Add(new TextBlock { Text = count == 1 ? "Export this schedule" : $"Export {count} schedules", FontSize = 20, FontWeight = FontWeights.SemiBold });
@@ -798,7 +811,7 @@ public sealed class WeaverExportWindow : Window
         panel.Children.Add(new TextBlock { Text = "Without a password, any copy of AutoWeaver can import the file. With one, the file cannot be opened without it, and it cannot be recovered if forgotten.", TextWrapping = TextWrapping.Wrap, Foreground = muted, FontSize = 11, Margin = new Thickness(0, 6, 0, 0) });
         panel.Children.Add(_status);
         var buttons = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 14, 0, 0) };
-        var export = new Button { Content = "Choose file", IsDefault = true }; export.SetResourceReference(StyleProperty, "Primary");
+        var export = new Button { Content = "Choose File", IsDefault = true }; export.SetResourceReference(StyleProperty, "Primary");
         buttons.Children.Add(new Button { Content = "Cancel", IsCancel = true, Margin = new Thickness(0, 0, 8, 0) }); buttons.Children.Add(export);
         panel.Children.Add(buttons); Content = panel;
         export.Click += (_, _) =>
@@ -850,7 +863,7 @@ public sealed class WorkflowPickerWindow : Window
         _list.ItemsSource = choices; _list.SelectedIndex = 0;
         panel.Children.Add(_list);
         var buttons = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 18, 0, 0) };
-        var ok = new Button { Content = "Use this workflow", IsDefault = true }; ok.SetResourceReference(StyleProperty, "Primary");
+        var ok = new Button { Content = "Use This Workflow", IsDefault = true }; ok.SetResourceReference(StyleProperty, "Primary");
         ok.Click += (_, _) => DialogResult = _list.SelectedItem != null;
         buttons.Children.Add(new Button { Content = "Cancel", IsCancel = true, Margin = new Thickness(0, 0, 8, 0) }); buttons.Children.Add(ok);
         panel.Children.Add(buttons);

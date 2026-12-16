@@ -154,14 +154,16 @@ public sealed partial class BrowserAutomation : IDisposable
     private WorkflowStep? _lastRecorded;
     private void Record(WorkflowStep step)
     {
+        if (_recordingNest.Length > 0 && step.Kind is not ("click" or "doubleClick" or "fill" or "type" or "check" or "uncheck" or "select")) return;
+        if (!_recordingNestIds.Contains(step.NestId)) step.NestId = "";
         ApplyRecordedQuestion(step);
         if (IsRecording) _questionRecordingSteps.Add(step);
         // After the anchor, in recording order (0.20.6; a repair: in front of the next step). See PlaceRecordedStep.
-        if (IsInserting && _insertionWorkflow != null) PlaceRecordedStep(step);
+        if (IsInserting && _insertionWorkflow != null && !RecordingSideRecipe) PlaceRecordedStep(step);
         _lastRecorded = step;
         NoteRecordingSignals(step);   // recording signals: the requests this action starts (BrowserAutomation.Signals.cs)
         _repair?.NoteRecorded(step);
-        StepRecorded?.Invoke(step);
+        if (!RecordingSideRecipe) StepRecorded?.Invoke(step);
         if (DebugTrace != null) _ = CaptureDebugAsync(step, "Recorded");
     }
     public event Action<string>? Log;
@@ -504,7 +506,9 @@ public sealed partial class BrowserAutomation : IDisposable
         if (IsRunning && !CanInsertRecording) throw new InvalidOperationException("Pause at a step boundary before inserting actions.");
         if (IsRecording) return;
         ValidateUrl(CurrentUrl);
+        _recordingNest = ""; _recordingNestIds.Clear();
         IsRecording = true;
+        await SetRunHintAsync(true);
         PrepareQuestionRecording();
         _lastRecorded = null;
         _lastRecordedUrl = CurrentUrl;
@@ -550,6 +554,8 @@ public sealed partial class BrowserAutomation : IDisposable
         await FlushRecordingAsync();
         await _browser.LiveCore().GuardedScriptAsync("window.__autoweaver?.setRecording(false);");
         IsRecording = false;
+        _recordingNest = "";
+        await SetRunHintAsync(IsRunning);
         await FlushRecordingSignalsAsync();
         await InstallBootstrapAsync();
         Log?.Invoke("Recording stopped. Review the steps before replay.");
@@ -649,6 +655,7 @@ public sealed partial class BrowserAutomation : IDisposable
     {
         EnsureInitialized();
         if (IsRunning || IsRecording) throw new InvalidOperationException("Finish the current recording or replay first.");
+        Recipes.RecipeRunPreparation.Prepare(workflow, options);
         ValidateInteractiveCapabilities(workflow);
         _replayWorkflow = workflow;
         _naturalScrolling = workflow.NaturalScrolling;
@@ -667,7 +674,7 @@ public sealed partial class BrowserAutomation : IDisposable
         // This run's own sensitive values (sensitive inputs, runtime variables) are masked wherever observations show them.
         foreach (var secret in options.Variables.Values.Concat(steps.Where(s => s.Sensitive).Select(s => s.Value))) Observations.AddSecret(secret);
         PrepareStudioLogic(workflow);
-        _apiRuntimeValues.Clear();
+        _apiRuntimeValues.Clear(); _lastRecordedSideVersion = null;
         using var runCancellation = CancellationTokenSource.CreateLinkedTokenSource(token);
         _runCancellation = runCancellation;
         var ct = runCancellation.Token;
@@ -703,6 +710,12 @@ public sealed partial class BrowserAutomation : IDisposable
             var executed = 0;
             for (var iteration = 1; iteration <= options.RepeatCount; iteration++)
             {
+                if (iteration > 1 && options.RecipeManifest is { } repeatManifest)
+                {
+                    Recipes.RecipeRunPreparation.Prepare(workflow, options);
+                    RecipeChanged?.Invoke(workflow, repeatManifest.Versions.Single(v => v.Latest && v.RecipeId == repeatManifest.DefaultRecipeId));
+                    NoteLiveEditsApplied(workflow);
+                }
                 _trackedApiComments.Clear();
                 // Every run (and every retry) moves, scrolls and types in its own style.
                 _rhythm = new InputRhythm();
@@ -710,6 +723,7 @@ public sealed partial class BrowserAutomation : IDisposable
                 var reportSettings = _reportRuns ? JobReporting.Begin(ReportMetadata.RunMode) : null;
                 var reportStarted = DateTimeOffset.UtcNow;
                 var reportId = await JobReporting.StartAsync(reportSettings, workflow.Name, iteration, reportStarted);
+                using var remoteRun = reportId == null ? null : new RemoteRunControl(new BackgroundJobStore().RootDirectory, reportId, workflow.Name, studioCancellation: runCancellation);
                 var reportSucceeded = false;
                 var reportPrepared = false;
                 LiveJobScreenshots? liveScreenshots = null;
@@ -717,14 +731,22 @@ public sealed partial class BrowserAutomation : IDisposable
                 string? failedAction = null;
                 string? runError = null;
                 var stepResults = new List<JobStepResult>();
-                var reportedSteps = new HashSet<WorkflowStep>();
+                var reportingRecipe = options.RecipeManifest?.Versions.Single(v => v.Latest && v.RecipeId == options.RecipeManifest.DefaultRecipeId);
+                // A recipe switch recreates the step objects. Revisions namespace
+                // IDs shared by duplicates, imports and historical recordings.
+                var reportedSteps = new HashSet<(string? Revision, string Step)>();
                 var reportLog = _reportLog = reportSettings != null ? new JobRunLog() : null;
-                void Record(WorkflowStep step, string status, DateTimeOffset? started = null, string? error = null, int? number = null)
+                void Record(WorkflowStep step, string status, DateTimeOffset? started = null, string? error = null, int? number = null,
+                    Recipes.RecipeRunVersion? deletedFrom = null)
                 {
                     if (status != "Not run") Observations.StepEnded("studio", step.Id, step.Sensitive ? "Sensitive field" : RedactRuntimeValues(step.Label), step.Kind, status, error ?? "");
-                    reportedSteps.Add(step);
-                    stepResults.Add(new(iteration, number ?? workflow.Steps.IndexOf(step) + 1, step.Sensitive ? "Sensitive field" : RedactRuntimeValues(step.Label),
-                        step.Kind, status, started is { } at ? JobStepResult.Elapsed(at) : null, JobStepResult.Trim(error)));
+                    var sourceRecipe = deletedFrom ?? (_lastRecordedSideVersion?.Recording.Steps.Any(s => s.Id == step.Id) == true ? _lastRecordedSideVersion : reportingRecipe);
+                    reportedSteps.Add((sourceRecipe?.RevisionId, step.Id));
+                    var ordinal = workflow.Steps.IndexOf(step) + 1;
+                    if (ordinal == 0 && sourceRecipe != null) ordinal = sourceRecipe.Recording.Steps.ToList().FindIndex(s => s.Id == step.Id) + 1;
+                    stepResults.Add(new(iteration, number ?? ordinal, step.Sensitive ? "Sensitive field" : RedactRuntimeValues(step.Label),
+                        step.Kind, status, started is { } at ? JobStepResult.Elapsed(at) : null, JobStepResult.Trim(error))
+                    { RecipeId = sourceRecipe?.RecipeId, RecipeRevision = sourceRecipe?.RevisionId, RecipeName = sourceRecipe?.Name, StepId = sourceRecipe == null ? null : step.Id });
                 }
                 Task CaptureStep(WorkflowStep step, string phase) => JobReporting.CaptureStepAsync(reportSettings, reportId, workflow.Name,
                     iteration, reportStarted, workflow.Steps.IndexOf(step) + 1, step.Sensitive ? "Sensitive field" : RedactRuntimeValues(step.Label), step.Kind, phase, async () =>
@@ -732,7 +754,7 @@ public sealed partial class BrowserAutomation : IDisposable
                         using var image = new MemoryStream();
                         await CapturePreviewWithoutHintAsync(image);
                         return image.ToArray();
-                    }, ct);
+                    }, ct, reportingRecipe, step.Id);
                 try
                 {
                 if (beforeIteration != null)
@@ -753,8 +775,10 @@ public sealed partial class BrowserAutomation : IDisposable
                     return image.ToArray();
                 }, ct);
                 // Randomized nests choose one member for each repetition; the other members sit this run out.
-                var nestChoices = _iterationNestChoices = queue.BeginIteration(iteration);
-                var availableNests = new AvailableNestSelection();
+                var recipes = _activeRecipeCoordinator = options.RecipeManifest is { MatchingEnabled: true } manifest ? new Recipes.RecipeRecoveryCoordinator(manifest) : null;
+                var nestChoices = _iterationNestChoices = queue.BeginIteration(iteration, recipes);
+                var availableNests = recipes?.CurrentPlan.Available ?? new AvailableNestSelection();
+                using var recipeStatistics = new Recipes.RecipeRunStatistics(workflow, options.RecipeManifest, recipes, m => Log?.Invoke(m));
                 var pacer = new WorkflowPacer(options.TargetRuntimeSeconds);
                 StepNests.Plan(workflow, workflow.Steps.Where(s => s.Enabled).ToArray(), chosen: (nest, pick, members) =>
                 {
@@ -784,12 +808,29 @@ public sealed partial class BrowserAutomation : IDisposable
                     // before choosing, so the edits made meanwhile count first. Before (0.20.5), a pause during the last
                     // step let the run end while still paused; from 0.20.6 the end is a boundary too (record after the last step).
                     if (IsPaused || PauseRequested) await WaitAtStepBoundaryAsync(workflow, queue.Peek(), ct);
-                    if (queue.Next() is not { } step) break;
+                    if (queue.Next() is not { } step)
+                    {
+                        if (recipes?.HasReturn == true && await recipes.ReturnAsync(CaptureRecipePageAsync, ProbeRecipeTargetAsync, ResolveVariables, m => Log?.Invoke(m), ct, probeBatch: ProbeRecipeTargetsAsync) is { } returning)
+                        {
+                            reportingRecipe = returning.Version; queue.ContinueRecipe(returning, recipes.CurrentPlan);
+                            RecipeChanged?.Invoke(workflow, returning.Version); NoteLiveEditsApplied(workflow);
+                            _iterationNestChoices = nestChoices = queue.ChoicesForRecipe; availableNests = recipes.CurrentPlan.Available;
+                            continue;
+                        }
+                        break;
+                    }
+                    if (TestIsolation.Active) BeforeRecipeStepForTests?.Invoke(step);
                     await WaitAtStepBoundaryAsync(workflow, step, ct);
                     await WaitWhilePausedAsync(ct);
                     // Chosen again after the boundary: steps deleted or edited meanwhile (paused or not) count now.
                     if (ApplyLiveEditsAtBoundary()) { index--; continue; }   // an edit the run cannot use: paused here
-                    if (queue.Next() is not { } current) break;
+                    if (queue.Next() is not { } current)
+                    {
+                        // A paused edit may have removed the last side step since
+                        // the first check. Re-enter the normal parent-return path.
+                        if (recipes?.HasReturn == true) { index--; continue; }
+                        break;
+                    }
                     step = current;
                     var after = queue.AfterNext();
                     var following = after.Where(s => s.Kind != "wait");
@@ -809,10 +850,14 @@ public sealed partial class BrowserAutomation : IDisposable
                         var selected = await availableNests.ResolveAsync(workflow, step, ProbeAvailableNestAsync, StepNests.DefaultChooser, m => Log?.Invoke(m), ct);
                         if (AvailableNestSelection.Applies(workflow, step))
                         { queue.SelectAvailableMember(step, selected); step = selected; }
+                        var actionIdentity = reportingRecipe?.RevisionId + ":" + step.Id;
                         await pacer.BeforeAsync(step, after, m => Log?.Invoke(m), ct, options.Speed);
                         await CaptureDebugAsync(step, "Before");
                         if (step.Kind != "wait") await DelayAsync(_rhythm.BeforeAction(step.DelayMs), ct);
                         await CaptureStep(step, "Before");
+                        if (recipes != null) await recipes.VerifyContinuationAsync(CaptureRecipePageAsync, ProbeRecipeTargetAsync, ct);
+                        if (recipes != null) await recipes.VerifyStagedActionAsync(step,CaptureRecipePageAsync,ProbeRecipeTargetAsync,ct);
+                            if (recipes != null) await recipes.ObserveBeforeAsync(CaptureRecipeObservationAsync, ct);
                         _actionStarted = Observations.Now();
                         var consoleSince = Observations.LastSeq;
                         Observations.BeginAction(step.Id, step.Sensitive ? "Sensitive field" : step.Label, step.Kind);
@@ -833,10 +878,17 @@ public sealed partial class BrowserAutomation : IDisposable
                         {
                             Observations.EndAction();
                             var number = workflow.Steps.IndexOf(step) + 1;
-                            if (Ledger.Assess(step, number, Observations, started: stepError is not IWebsiteChange { ActionPerformed: false }) is { } committed)
+                            if (Ledger.Assess(step, number, Observations, started: stepError is not IWebsiteChange { ActionPerformed: false }, identity: actionIdentity) is { } committed)
                                 Log?.Invoke($"  Step {number} {committed.Evidence}: if this run fails later it is not repeated automatically.");
                         }
                         step.Status = "Passed"; _options.ErrorRecovered?.Invoke(step.Id);
+                        if (recipes != null)
+                        {
+                            Recipes.RecipeTargetState? state = null;
+                            if (step.Kind is "fill" or "type" or "check" or "uncheck" or "select")
+                                try { state = await ProbeRecipeTargetAsync(step, ct); } catch (Exception) when (!ct.IsCancellationRequested) { /* A verified redirect may have removed the field. Do not invent retained state. */ }
+                            recipes.Completed(step, state);
+                        }
                         Record(step, "Passed", stepStarted);
                         await CaptureDebugAsync(step, "After");
                         await CaptureStep(step, "After");
@@ -847,12 +899,31 @@ public sealed partial class BrowserAutomation : IDisposable
                         finished = StepRunState.Skipped;
                         step.Status = "Skipped optional hover";
                         Record(step, "Skipped", stepStarted, "Optional hover was unavailable.");
-                        Log?.Invoke($"Step {index + 1}: optional hover was unavailable; continuing. {ex.Message}");
+                        Log?.Invoke($"Step {workflow.Steps.IndexOf(step) + 1}: optional hover was unavailable; continuing. {ex.Message}");
                     }
                     catch (Exception ex)
                     {
                         // No longer executing: from here on the failed step can be deleted (a repair or retry then never runs it).
                         queue.Finish(step, StepRunState.Failed, RedactRuntimeValues(ex.Message));
+                        if (recipes != null && flow == null && Recipes.RecipeRecoveryCoordinator.IsMismatch(ex))
+                        {
+                            var continuation = await recipes.FindAsync(CaptureRecipePageAsync, ProbeRecipeTargetAsync, ResolveVariables, m => Log?.Invoke(m), ct, failedIndex: workflow.Steps.IndexOf(step), executing: workflow, probeBatch: ProbeRecipeTargetsAsync);
+                            if (continuation != null)
+                            {
+                                Record(step, "Replaced by recipe", stepStarted, continuation.Description);
+                                    if (TestIsolation.Active && RecipeBoundaryForTests != null) await RecipeBoundaryForTests();
+                                reportingRecipe = continuation.Version;
+                                queue.ContinueRecipe(continuation, recipes.CurrentPlan);
+                                foreach (var field in workflow.Steps.Where(s => s.Sensitive)) Observations.AddSecret(field.Value);
+                                if (_executor == null) PrepareStudioLogic(workflow);
+                                RecipeChanged?.Invoke(workflow, continuation.Version);
+                                NoteLiveEditsApplied(workflow);
+                                _iterationNestChoices = nestChoices = queue.ChoicesForRecipe;
+                                availableNests = recipes.CurrentPlan.Available;
+                                _options.ErrorRecovered?.Invoke(step.Id);
+                                continue;
+                            }
+                        }
                         // The page no longer matches the recording: hand the browser to the user instead of failing.
                         _options.ErrorObserved?.Invoke(step.Id);
                         if (ex is IWebsiteChange change && _options.PauseForRepair && !ct.IsCancellationRequested)
@@ -860,7 +931,7 @@ public sealed partial class BrowserAutomation : IDisposable
                             RepairResult repair;
                             try
                             {
-                                repair = await RepairAsync(workflow, step, index, iteration, ex, change.ActionPerformed, nestChoices,
+                                repair = await RepairAsync(workflow, step, workflow.Steps.IndexOf(step), iteration, ex, change.ActionPerformed, nestChoices,
                                     (reported, status, note) => Record(reported, status, null, note), ct);
                             }
                             catch (OperationCanceledException) { step.Status = "Stopped"; Record(step, "Stopped", stepStarted); queue.Mark(step, StepRunState.Cancelled); throw; }
@@ -870,11 +941,11 @@ public sealed partial class BrowserAutomation : IDisposable
                                 continue;
                             }
                         }
-                        failedStep = index + 1; failedAction = step.Kind;
+                        failedStep = workflow.Steps.IndexOf(step) + 1; failedAction = step.Kind;
                         step.Status = "Failed";
                         await CaptureDebugAsync(step, "Failed");
                         await CaptureStep(step, "Failed");
-                        var description = DescribeStep(step, index);
+                        var description = DescribeStep(step, workflow.Steps.IndexOf(step));
                         var failure = (ex is IWebsiteChange ? RepairPlanner.WebsiteChangedMessage + " " : "") + $"{description} failed: {RedactRuntimeValues(ex.Message)}";
                         // Network & Console Intelligence: what the page and the server did in response (observed evidence only).
                         try
@@ -890,13 +961,13 @@ public sealed partial class BrowserAutomation : IDisposable
                         catch (Exception) { /* the diagnosis is additional; the failure stands without it */ }
                         Record(step, "Failed", stepStarted, RedactRuntimeValues(ex.Message));
                         runError = failure;
-                        ex.Data["WorkflowStep"] = index + 1;
+                        ex.Data["WorkflowStep"] = workflow.Steps.IndexOf(step) + 1;
                         ex.Data["WorkflowAction"] = step.Kind;
                         ex.Data["WorkflowStage"] = ex.Message.StartsWith("API", StringComparison.Ordinal) ? "API request" : "Browser interaction or verification";
                         Log?.Invoke(failure);
                         try
                         {
-                            await SaveFailureDiagnosticAsync(step, index, iteration, ex);
+                            await SaveFailureDiagnosticAsync(step, workflow.Steps.IndexOf(step), iteration, ex);
                         }
                         catch (Exception) { /* Preserve the original step failure. */ }
                         if (ex is TimeoutException) throw new TimeoutException(failure, ex);
@@ -910,7 +981,7 @@ public sealed partial class BrowserAutomation : IDisposable
                         if (flow.Stopped) { Log?.Invoke("Workflow stopped successfully by a condition" + (flow.StopReason.Length > 0 ? ": " + flow.StopReason : ".")); break; }
                     }
                 }
-                reportSucceeded = true;
+                reportSucceeded = true; recipeStatistics.Succeeded = true;
                 }
                 catch (Exception ex) when (ex is not OperationCanceledException)
                 {
@@ -921,11 +992,17 @@ public sealed partial class BrowserAutomation : IDisposable
                 {
                     _reportLog = null;
                     // The rest of the workflow, so the report shows what never ran after a failure or stop.
-                    foreach (var step in workflow.Steps.Where(s => s.Enabled && !reportedSteps.Contains(s)))
+                    foreach (var step in workflow.Steps.Where(s => s.Enabled && !reportedSteps.Contains((reportingRecipe?.RevisionId, s.Id))))
                         Record(step, step.Status == "Not chosen this run" ? "Not chosen" : "Not run");
                     // Steps deleted in this repetition before they ran: listed at their former place, never run.
-                    foreach (var deleted in queue.DeletedDuringRun.Where(d => d.Iteration == iteration && d.LastState == StepRunState.Pending && d.Step.Enabled && !reportedSteps.Contains(d.Step)))
-                        Record(deleted.Step, "Not run", null, "Deleted from the workflow during the run.", deleted.Number);
+                    foreach (var deleted in queue.DeletedDuringRun.Where(d => d.Iteration == iteration && d.LastState == StepRunState.Pending && d.Step.Enabled))
+                    {
+                        var source = deleted.RecipeRevision == null ? reportingRecipe :
+                            options.RecipeManifest?.Versions.FirstOrDefault(v => v.RevisionId == deleted.RecipeRevision);
+                        if (!reportedSteps.Contains((source?.RevisionId, deleted.Step.Id)))
+                            Record(deleted.Step, "Not run", null, "Deleted from the workflow during the run.", deleted.Number, source);
+                    }
+                    if (TestIsolation.Active) RecipeReportForTests?.Invoke(stepResults);
                     if (liveScreenshots != null) await liveScreenshots.DisposeAsync();
                     await JobReporting.CompleteAsync(reportSettings, workflow.Name, iteration, reportStarted,
                         reportSucceeded ? "success" : ct.IsCancellationRequested ? "cancelled" : "failed", async () =>
@@ -935,7 +1012,7 @@ public sealed partial class BrowserAutomation : IDisposable
                             await CapturePreviewWithoutHintAsync(memory);
                             return memory.ToArray();
                         }, Log, ReportMetadata with { Comments = string.Join("\n", _trackedApiComments), UserAgent = reportPrepared ? CurrentUserAgent : "", BrowserVersion = BrowserVersion,
-                            CompletedSteps = reportPrepared ? _completedIterationSteps.Count : 0, FailedStep = failedStep, FailedAction = failedAction,
+                            CompletedSteps = reportPrepared ? stepResults.Count(s => s.Status == "Passed") : 0, FailedStep = failedStep, FailedAction = failedAction,
                             Steps = stepResults, RunLog = reportLog?.Text ?? "", Error = runError }, reportId);
                     _trackedApiComments.Clear();
                 }
@@ -954,7 +1031,7 @@ public sealed partial class BrowserAutomation : IDisposable
             catch (Exception) { /* Closing/cancelled browser must still release replay state. */ }
             finally { IsRecording = false; IsInserting = false; PauseRequested = false; InsertionBefore = null; _insertionWorkflow = null; }
             IsRunning = false;
-            _liveRun = null;
+            _liveRun = null; _activeRecipeCoordinator = null;
             if (_executor?.ConditionSummary() is { Count: > 0 } conditionSummary) foreach (var line in conditionSummary) Log?.Invoke(line);
             _vars = null; _executor = null;
             RunStateChanged?.Invoke(false);
@@ -1709,6 +1786,7 @@ public sealed partial class BrowserAutomation : IDisposable
         {
             timestamp = DateTimeOffset.Now,
             stepNumber = index + 1,
+            stepId = step.Id,
             iteration,
             kind = step.Kind,
             label = step.Sensitive ? "Sensitive field" : RedactRuntimeValues(step.Label),
@@ -2016,12 +2094,10 @@ public sealed partial class BrowserAutomation : IDisposable
                         break;
                     }
                     if (RecordedStepRules.Rejection(step, _kinds) is { } rejection) { DiagnoseRecording("dropped", step?.Kind ?? "step", rejection + " The action was not recorded."); return; }
-                    step = step!;
-                    // Endpoint configuration belongs to the app editor, never to website messages.
-                    step.ApiEndpoint = "";
-                    step.Question = null; // Question exceptions require the user's editor or native-menu approval.
+                    if (step == null) return;
+                    if (!_recordingNestIds.Contains(step.NestId)) step.NestId = "";
+                    RecordedStepRules.ClearEditorSettings(step);
                     step.Context = new BrowserStepContext { Frames = FramesFrom(root) };
-                    step.Outcome = null;
                     // Page grouping (0.20.6): the top document this action happened in (frames send through it), so a
                     // same-address POST or reload is still seen as a new document. Never what the page sent as "page".
                     step.Page = new StepPageInfo { Doc = stampDoc };
@@ -2034,7 +2110,7 @@ public sealed partial class BrowserAutomation : IDisposable
                     step.TimeoutMs = 10000;
                     // Typing that resumed after a pause revises the same step; it is not a second overwrite.
                     if (payload.TryGetProperty("amend", out var amend) && amend.ValueKind == JsonValueKind.True && step.Kind == "fill"
-                        && _lastRecorded is { Kind: "fill" } previous && previous.Selector == step.Selector
+                        && _lastRecorded is { Kind: "fill" } previous && previous.NestId == step.NestId && previous.Selector == step.Selector
                         && previous.Sensitive == step.Sensitive && previous.Url == step.Url
                         && previous.Context.Page == step.Context.Page
                         && previous.Context.Frames.SequenceEqual(step.Context.Frames, StringComparer.Ordinal))

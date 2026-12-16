@@ -1,0 +1,10 @@
+AutoWeaver 0.21.1
+- Jobs scheduler control uses existing reporting endpoint/key, action=scheduler_sync. Server implementation required; see JOBS-SCHEDULER-CLAUDE-PROMPT.txt.
+- Complete schedule settings, version conflicts, installation targeting, command expiry, persisted receipts and run controls.
+- Group-header Delete selects the group members even without a selected step. Editing available across playback states; current action still completes safely before queued changes apply.
+- Delete Workflow / Delete All Workflows remove actual files and recovery copies after confirmation.
+- Library stores source references. Queued runs reload original files; missing sources do not execute stale copies.
+- Old local-only workflow copies move into visible Documents/AutoWeaver Workflows. Damaged entries are preserved for recovery, with a warning.
+- Existing .awflow format retained; no conversion of recorded action semantics.
+- Self-contained Windows x64 build; no ZIP created.
+Server changes not deployed or tested against production. No live survey or alert requests used during verification.

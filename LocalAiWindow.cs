@@ -27,7 +27,7 @@ public sealed class LocalAiWindow : HostableWindow
     private CancellationTokenSource? _busy;
     private readonly HardwareReport _hardware = LocalAiHardware.Detect();
     private readonly TextBlock _acceleration = new() { TextWrapping = TextWrapping.Wrap };
-    private readonly RadioButton _useCpu = new() { Content = "Processor (always available)", GroupName = "acceleration", Margin = new Thickness(0, 4, 0, 0) };
+    private readonly RadioButton _useCpu = new() { Content = "Processor (Always Available)", GroupName = "acceleration", Margin = new Thickness(0, 4, 0, 0) };
     private readonly RadioButton _useGpu = new() { Content = "GPU when available (falls back to the processor by itself)", GroupName = "acceleration", Margin = new Thickness(0, 2, 0, 0) };
 
     public LocalAiWindow()
@@ -40,7 +40,7 @@ public sealed class LocalAiWindow : HostableWindow
             + "Requests stay on this PC (127.0.0.1). Downloading the runtime or a model needs your click, and uses the same protected connection as engine updates. "
             + "A model is loaded only when a request needs it, and unloaded again after the warm time below."));
 
-        body.Children.Add(Section("This computer"));
+        body.Children.Add(Section("This Computer"));
         var free = _hardware.AvailableMemory;
         var disk = new DriveInfo(Path.GetPathRoot(Path.GetFullPath(AppPaths.DataRoot))!).AvailableFreeSpace;
         var tier = free > 3L * 1073741824 ? "Balanced" : "Small & lightweight";

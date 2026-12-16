@@ -10,6 +10,58 @@ public sealed partial class PlaywrightWorkflowRunner
     private InputRhythm _rhythm = new();
     /// <summary>Where the pointer was aimed inside each target, so the press lands where the movement ended.</summary>
     private readonly Dictionary<ILocator, Position> _aims = new();
+    // Some choice widgets paint an aria-hidden graphic below a transparent native
+    // input. The graphic identifies the option, but cannot receive a locator click.
+    // Only accept the same wrapper's single input at the graphic's actual hit point.
+    internal const string ChoiceOverlayScript = """
+        (face, pinned) => {
+        """ + Recipes.RecipeRecoveryCoordinator.ChoiceResolver + """
+            if (!face.isConnected || !face.matches('div,span,svg,i') ||
+                !face.closest('[aria-hidden="true"]') ||
+                face.closest('a,button,label,select,textarea,[role=button],[role=link],[contenteditable=true],[inert],[aria-disabled=true]')) return null;
+            const input=choiceFor(face);
+            if (!input?.matches('input[type=radio],input[type=checkbox]') || input.matches(':disabled') ||
+                input.closest('[inert],[aria-disabled=true]') || input.getRootNode()!==face.getRootNode() ||
+                getComputedStyle(input).opacity!=='0') return null;
+            const box=face.getBoundingClientRect(), control=input.getBoundingClientRect();
+            const x=(box.left+box.right)/2,y=(box.top+box.bottom)/2;
+            if (box.width<1 || box.height<1 || !face.getClientRects().length ||
+                getComputedStyle(face).visibility!=='visible' || face.getRootNode().elementFromPoint(x,y)!==input) return null;
+            if (!pinned) return input;
+            if (pinned!==input) return null;
+            return [x-control.left-input.clientLeft,y-control.top-input.clientTop];
+        }
+        """;
+
+    private async Task<bool> TryClickChoiceOverlayAsync(ILocator target, WorkflowStep step, CancellationToken ct)
+    {
+        if (_aims.ContainsKey(target) || step.Hints?.Tag is not ("div" or "span" or "svg" or "i")) return false;
+        ct.ThrowIfCancellationRequested();
+        await using var handle = await target.EvaluateHandleAsync(ChoiceOverlayScript);
+        if (handle is not IElementHandle input) return false;
+
+        // Pin and recheck both elements after scrolling. A replacement must never
+        // turn this into a click on a different choice, even one with the same text.
+        var point = await target.EvaluateAsync<float[]?>(ChoiceOverlayScript, input);
+        if (point is not { Length: 2 })
+            throw new InvalidOperationException("The choice changed before the click. No click was sent.");
+        ct.ThrowIfCancellationRequested();
+        Log?.Invoke("Click: verified the transparent native choice over its recorded graphic.");
+        Interlocked.Increment(ref _pressesDispatched);
+        try
+        {
+            await input.ClickAsync(new() { Position = new Position { X = point[0], Y = point[1] },
+                Timeout = step.TimeoutMs, Delay = _rhythm.PressHold() });
+        }
+        catch (System.TimeoutException ex) when (!ct.IsCancellationRequested)
+        {
+            // A timeout after dispatch is not a missing locator. Never fall back
+            // to another press on the graphic or start another recipe here.
+            throw new InvalidOperationException("The native choice click timed out. Its effect is unknown. No second click was sent.", ex);
+        }
+        return true;
+    }
+
     private async Task MovePointerAsync(IPage page, WorkflowStep step, double x, double y, double speed, CancellationToken ct)
     {
         var start = _mousePositions.GetValueOrDefault(page, (X: 0d, Y: 0d));

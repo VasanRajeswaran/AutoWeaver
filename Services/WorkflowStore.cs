@@ -33,9 +33,9 @@ public sealed partial class WorkflowStore
         "text", "value", "checked", "unchecked", "visible", "hidden", "url", "response"
     };
 
-    /// <summary>The workflow file format written by this AutoWeaver (0.20.2). Files of formats 1-3 still load and are
-    /// written as 4 at their next save. See docs/WORKFLOW-FILE-FORMAT.md.</summary>
-    public const int FileVersion = 4;
+    /// <summary>The workflow file format written by this AutoWeaver. Files of formats 1-4 still load and are
+    /// written as 5 at their next save. See docs/WORKFLOW-FILE-FORMAT.md.</summary>
+    public const int FileVersion = 5;
     public string DirectoryPath { get; }
     public List<string> Warnings { get; } = new();
 
@@ -44,18 +44,70 @@ public sealed partial class WorkflowStore
         DirectoryPath = Path.GetFullPath(directory ?? Path.Combine(AutoWeaver.Services.AppPaths.DataRoot, "Workflows"));
     }
 
+    private WorkflowReferences References => new(DirectoryPath);
+    private string DefaultSaveDirectory => TestIsolation.Active
+        ? Path.Combine(DirectoryPath, "Saved files")
+        : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), "AutoWeaver Workflows");
+
+    private string NewSourcePath(Workflow workflow)
+    {
+        var name = string.Concat(workflow.Name.Select(c => Path.GetInvalidFileNameChars().Contains(c) ? '_' : c)).Trim().TrimEnd('.');
+        if (name.Length == 0) name = "Untitled workflow";
+        return Path.Combine(DefaultSaveDirectory, name + "-" + workflow.Id[..8] + ".awflow");
+    }
+
+    // One-time migration of older hidden library content into visible files or existing authoritative locations.
+    private void MigrateLibraryCopies()
+    {
+        if (!Directory.Exists(DirectoryPath)) return;
+        foreach (var file in Directory.GetFiles(DirectoryPath).Where(p => Guid.TryParse(Path.GetFileNameWithoutExtension(p), out _))
+            .OrderByDescending(p => Path.GetExtension(p) == ".awflow"))
+        {
+            if (!File.Exists(file)) continue;
+            // A damaged database must never fall back to an older JSON copy.
+            if (Path.GetExtension(file) == ".json" && File.Exists(Path.ChangeExtension(file, ".awflow"))) continue;
+            try
+            {
+                var workflow = ReadFile(file);
+                var source = workflow.LibrarySource ?? (File.Exists(file + ".source") ? File.ReadAllText(file + ".source") : null);
+                source ??= References.Read().FirstOrDefault(e => e.Id == workflow.Id)?.Path;
+                if (source == null || string.Equals(Path.GetFullPath(source), Path.GetFullPath(file), StringComparison.OrdinalIgnoreCase))
+                {
+                    source = NewSourcePath(workflow);
+                    if (!File.Exists(source)) WorkflowDatabase.Write(source, workflow);
+                    else
+                    {
+                        source = Path.Combine(DefaultSaveDirectory, Path.GetFileNameWithoutExtension(source) + "-migrated-" + Guid.NewGuid().ToString("N")[..8] + ".awflow");
+                        WorkflowDatabase.Write(source, workflow);
+                    }
+                }
+                References.Register(workflow.Id, source);
+                // Only files belonging to this exact legacy cache entry are removed.
+                foreach (var old in new[] { file, file + ".source", file + ".previous.awflow", file + ".previous" }) if (File.Exists(old)) File.Delete(old);
+                var json = Path.ChangeExtension(file, ".json");
+                if (json != file && File.Exists(json) && ReadFile(json).Id == workflow.Id) File.Delete(json);
+            }
+            catch (Exception ex) when (ex is IOException or InvalidDataException or JsonException or UnauthorizedAccessException)
+            { Warnings.Add("Could not migrate " + Path.GetFileName(file) + ": " + ex.Message); }
+        }
+    }
+
     public IReadOnlyList<Workflow> LoadAll()
     {
-        Warnings.Clear();
-        if (!Directory.Exists(DirectoryPath)) return Array.Empty<Workflow>();
+        Warnings.Clear(); MigrateLibraryCopies();
         var result = new List<Workflow>();
-        foreach (var path in Directory.EnumerateFiles(DirectoryPath, "*.json", SearchOption.TopDirectoryOnly))
+        foreach (var entry in References.Read())
         {
-            try { result.Add(ReadFile(path)); }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or InvalidDataException or ArgumentException)
+            try
             {
-                Warnings.Add($"Could not load {Path.GetFileName(path)}: {ex.Message}");
+                if (!File.Exists(entry.Path)) { Warnings.Add("Workflow file no longer exists: " + entry.Path); continue; }
+                var workflow = ReadFile(entry.Path);
+                if (workflow.Id != entry.Id) throw new InvalidDataException("The file was replaced by a different workflow. Open it explicitly.");
+                result.Add(workflow);
             }
+            catch (WorkflowLockedException) { result.Add(new Workflow { Id=entry.Id, Name=Path.GetFileNameWithoutExtension(entry.Path), FilePath=entry.Path, IsLocked=true }); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or InvalidDataException or ArgumentException)
+            { Warnings.Add("Could not load " + entry.Path + ": " + ex.Message); }
         }
         return result.OrderByDescending(w => w.UpdatedAt).ToArray();
     }
@@ -69,21 +121,37 @@ public sealed partial class WorkflowStore
     /// A workflow only exists once it has a step: a blank one is never written to the library, so nothing
     /// creates empty "Untitled workflow" entries. Recording (or adding a step) is what creates a workflow.
     /// </summary>
-    public void Save(Workflow workflow)
+    public void Save(Workflow workflow, bool writeSource = true)
     {
         ArgumentNullException.ThrowIfNull(workflow);
-        if (workflow.Steps.Count == 0) throw new InvalidDataException("This workflow has no steps yet. Record or add a step before saving it.");
+        if (workflow.Steps.Count == 0 && workflow.FilePath == null) throw new InvalidDataException("This workflow has no steps yet. Record or add a step before saving it.");
+        if (workflow.FilePath is { } legacy && Path.GetExtension(legacy).Equals(".json", StringComparison.OrdinalIgnoreCase))
+        {
+            var migrated = Path.ChangeExtension(legacy, ".awflow");
+            if (File.Exists(migrated)) throw new IOException("An .awflow file already exists beside this JSON. Open that file or choose Save Workflow As.");
+            workflow.FilePath = migrated;
+        }
+        if (!string.IsNullOrEmpty(workflow.FilePath)) workflow.Name = Path.GetFileNameWithoutExtension(workflow.FilePath);
+        WorkflowLayout.SplitSeparatedNests(workflow);
         if (string.IsNullOrWhiteSpace(workflow.Name)) workflow.Name = DefaultName;   // a workflow started from the empty editor
         Validate(workflow);
         workflow.Version = CurrentVersion(workflow);
         workflow.UpdatedAt = DateTimeOffset.UtcNow;
         workflow.CreatedAt ??= workflow.UpdatedAt;
         workflow.SavedWith = AppVersion;
-        var path = PathFor(workflow);
+        if (workflow.FilePath == null) workflow.FilePath = NewSourcePath(workflow);
+        var path = Path.GetFullPath(workflow.FilePath);
+        workflow.Name = Path.GetFileNameWithoutExtension(path);
         lock (WriteGate)
         {
-            KeepEarlierFormatCopy(path);   // before the first rewrite of a file an earlier AutoWeaver wrote (0.20.4)
-            WriteAtomic(path, workflow);
+            if (!File.Exists(path) && workflow.StorageRevisions.ContainsKey(path))
+                throw new IOException("The workflow file was deleted or moved. It will not be recreated automatically. Use Save Workflow As to explicitly save another file.");
+            if (writeSource)
+            {
+                if (workflow.RecipeEdit != null) WorkflowDatabase.SaveRecipeEditor(workflow);
+                else WriteAtomic(path, workflow);
+            }
+            References.Register(workflow.Id, path);
         }
     }
 
@@ -94,30 +162,51 @@ public sealed partial class WorkflowStore
     /// already saved workflow file, leaving every step, setting and the saved time as they are on disk. Unsaved edits are
     /// never written by this; false when the workflow has no file yet.
     /// </summary>
-    public bool SaveViewState(Workflow workflow) => Patch(workflow, stored =>
+    public bool SaveViewState(Workflow workflow) => workflow.RecipeEdit == null && Patch(workflow, stored =>
     {
-        var collapsed = workflow.Groups.Where(g => g.Collapsed).Select(g => g.Id).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        foreach (var group in stored.Groups) group.Collapsed = collapsed.Contains(group.Id);
-        foreach (var nest in stored.Nests) if (workflow.Nests.FirstOrDefault(n => n.Id == nest.Id) is { } current) nest.Collapsed = current.Collapsed;
+        var changed = stored.Editor?.TopStepId != workflow.Editor?.TopStepId ||
+            !(stored.Editor?.SelectedStepIds ?? []).SequenceEqual(workflow.Editor?.SelectedStepIds ?? [], StringComparer.OrdinalIgnoreCase);
+        var groups = workflow.Groups.ToDictionary(g => g.Id, g => g.Collapsed, StringComparer.OrdinalIgnoreCase);
+        var nests = workflow.Nests.ToDictionary(n => n.Id, n => n.Collapsed, StringComparer.OrdinalIgnoreCase);
+        foreach (var group in stored.Groups)
+            if (groups.TryGetValue(group.Id, out var folded) && folded != group.Collapsed)
+            { group.Collapsed = folded; changed = true; }
+        foreach (var nest in stored.Nests)
+            if (nests.TryGetValue(nest.Id, out var folded) && folded != nest.Collapsed)
+            { nest.Collapsed = folded; changed = true; }
         stored.Editor = workflow.Editor;
+        return changed;
     });
 
     /// <summary>Writes only the last-run summary into an already saved workflow file (see <see cref="SaveViewState"/>).</summary>
-    public bool RecordRun(Workflow workflow) => Patch(workflow, stored => stored.LastRun = workflow.LastRun);
+    public bool RecordRun(Workflow workflow) => Patch(workflow, stored => { stored.LastRun = workflow.LastRun; return true; });
 
-    private bool Patch(Workflow workflow, Action<Workflow> change)
+    private bool Patch(Workflow workflow, Func<Workflow, bool> change)
     {
-        var path = PathFor(workflow);
+        var path = workflow.FilePath ?? References.Read().FirstOrDefault(e => e.Id == workflow.Id)?.Path;
+        if (path == null) return false;
         // One writer at a time: the read-change-write of a patch never interleaves with a save of the same file.
         lock (WriteGate)
         {
             if (!File.Exists(path)) return false;
             var stored = ReadFile(path);
-            change(stored);
+            if (stored.Id != workflow.Id) return false;
+            if (stored.LibrarySource is { } authoritative)
+            {
+                if (!File.Exists(authoritative)) return false;
+                path = authoritative; stored = ReadFile(path);
+            }
+            // A delayed UI update must never adopt another editor's revision or a
+            // replacement document. A stale selection is safer to discard.
+            path = Path.GetFullPath(path);
+            var priorRevision = stored.StorageRevisions.GetValueOrDefault(path);
+            if (stored.Id != workflow.Id || workflow.StorageRevisions.GetValueOrDefault(path) != priorRevision) return false;
+            if (!change(stored)) return true;
             Validate(stored);
             stored.Version = CurrentVersion(stored);
-            KeepEarlierFormatCopy(path);
-            WriteAtomic(path, stored);
+            if (Path.GetExtension(path) == ".json") KeepEarlierFormatCopy(path);
+            WriteAtomic(path, stored, stored.LibrarySource);
+            if (priorRevision != null) workflow.StorageRevisions[path] = stored.StorageRevisions[path];
             return true;
         }
     }
@@ -127,48 +216,99 @@ public sealed partial class WorkflowStore
     {
         var workflow = ReadFile(path);
         workflow.Id = Guid.NewGuid().ToString("N");
+        if (Path.GetExtension(path).Equals(".awflow", StringComparison.OrdinalIgnoreCase) && WorkflowDatabase.RecipeCatalogFor(path) != null)
+        {
+            SaveAs(workflow, NewSourcePath(workflow));
+            return workflow;
+        }
+        workflow.FilePath = null;
         Save(workflow);
         return workflow;
     }
 
+    public Workflow Open(string path)
+    {
+        var workflow = ReadFile(path);
+        References.Register(workflow.Id, workflow.FilePath!);
+        return workflow;
+    }
+
+    public void SaveAs(Workflow workflow, string path)
+    {
+        var oldPath = workflow.FilePath; var oldName = workflow.Name;
+        if (oldPath != null && !Path.GetFullPath(oldPath).Equals(Path.GetFullPath(path), StringComparison.OrdinalIgnoreCase)
+            && File.Exists(oldPath) && Path.GetExtension(oldPath).Equals(".awflow", StringComparison.OrdinalIgnoreCase)
+            && WorkflowDatabase.RecipeCatalogFor(oldPath) != null)
+        {
+            if (!Path.GetExtension(path).Equals(".awflow", StringComparison.OrdinalIgnoreCase)) throw new InvalidDataException("Workflows with recipes must be saved as .awflow files.");
+            WorkflowDatabase.SaveRecipeContainerAs(workflow, path);
+            References.Register(workflow.Id, workflow.FilePath!);
+            return;
+        }
+        try { workflow.FilePath = Path.GetFullPath(path); Save(workflow); }
+        catch { workflow.FilePath = oldPath; workflow.Name = oldName; throw; }
+    }
+
     public void Export(Workflow workflow, string path)
     {
+        if(workflow.EncryptionIdentity!=null && !Path.GetExtension(path).Equals(".awflow",StringComparison.OrdinalIgnoreCase)) throw new InvalidDataException("Encrypted workflows must be exported as encrypted .awflow files.");
         Validate(workflow);
         workflow.Version = CurrentVersion(workflow);
-        WriteAtomic(Path.GetFullPath(path), workflow);
+        if (workflow.FilePath is { } source && Path.GetExtension(source).Equals(".awflow", StringComparison.OrdinalIgnoreCase)
+            && WorkflowDatabase.RecipeCatalogFor(source) != null)
+        {
+            var exported = Snapshot(workflow); exported.FilePath = source; exported.RecipeEdit = workflow.RecipeEdit;
+            foreach (var item in workflow.StorageRevisions) exported.StorageRevisions[item.Key] = item.Value;
+            SaveAs(exported, path); return;
+        }
+        var copy = Snapshot(workflow); copy.Name = Path.GetFileNameWithoutExtension(path); WriteAtomic(Path.GetFullPath(path), copy);
     }
 
     public void Delete(Workflow workflow)
     {
         ArgumentNullException.ThrowIfNull(workflow);
-        File.Delete(PathFor(workflow));
+        lock (WriteGate)
+        {
+            if (workflow.FilePath == null) return;
+            var path = Path.GetFullPath(workflow.FilePath);
+            if (File.Exists(path))
+            {
+                // Take the same guard as the SQLite writers before checking identity.
+                // Never infer ownership of another file from a suffix.
+                using var guard = new FileStream(path + ".lock", FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None, 1, FileOptions.DeleteOnClose);
+                var current = ReadFile(path);
+                if (current.Id != workflow.Id || current.StorageRevisions.GetValueOrDefault(path) != workflow.StorageRevisions.GetValueOrDefault(path))
+                    throw new IOException("This workflow has changed or been replaced. Reopen it before deleting it.");
+                File.Delete(path);
+            }
+            References.Remove(workflow.Id, path);
+        }
     }
 
     /// <summary>
     /// Removes saved workflows that never got a step and still have the default name (left by earlier
     /// versions). Workflows that <paramref name="keep"/> names (for example, ones with a schedule) are left alone.
     /// </summary>
-    public int DeleteEmptyUntitled(Func<string, bool>? keep = null)
-    {
-        var removed = 0;
-        foreach (var workflow in LoadAll())
-        {
-            if (workflow.Steps.Count != 0 || !HasDefaultName(workflow) || keep?.Invoke(workflow.Id) == true) continue;
-            try { Delete(workflow); removed++; }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { Warnings.Add($"Could not remove the empty workflow {workflow.Id}: {ex.Message}"); }
-        }
-        return removed;
-    }
+    // The library now refers to user-owned files. Empty documents must never be deleted on startup.
+    public int DeleteEmptyUntitled(Func<string, bool>? keep = null) => 0;
 
     private string PathFor(Workflow workflow)
     {
         if (!Guid.TryParse(workflow.Id, out var id)) throw new InvalidDataException("Workflow ID must be a GUID.");
-        return Path.Combine(DirectoryPath, id.ToString("N") + ".json");
+        return Path.Combine(DirectoryPath, id.ToString("N") + ".awflow");
     }
 
     /// <summary>Reads and validates a workflow, upgrading legacy defaults in memory without rewriting the source.</summary>
     public static Workflow ReadFile(string path)
     {
+        if (!File.Exists(path)) throw new FileNotFoundException("The workflow file was deleted or moved. Open its current location before running it.", path);
+        if (Path.GetExtension(path).Equals(".awflow", StringComparison.OrdinalIgnoreCase) || WorkflowDatabase.IsDatabase(path))
+        {
+            var stored = WorkflowDatabase.Read(path);
+            if (!Guid.TryParse(Path.GetFileNameWithoutExtension(path), out _)) stored.Name = Path.GetFileNameWithoutExtension(path);
+            stored.FilePath = Path.GetFullPath(path);
+            return stored;
+        }
         // The file is read whole and closed before it is parsed, and never while this process writes it (WriteGate): a
         // reader holds it open as briefly as possible, so a save rarely meets it (and retries briefly when it does).
         byte[] bytes;
@@ -181,6 +321,10 @@ public sealed partial class WorkflowStore
         }
         var workflow = JsonSerializer.Deserialize<Workflow>(WithoutBom(bytes), JsonOptions)
             ?? throw new InvalidDataException("The workflow file is empty.");
+        WorkflowLayout.VerifyFile(workflow);
+        WorkflowLayout.SplitSeparatedNests(workflow);
+        if (!Guid.TryParse(Path.GetFileNameWithoutExtension(path), out _)) workflow.Name = Path.GetFileNameWithoutExtension(path);
+        workflow.FilePath = Path.GetFullPath(path);
         Validate(workflow);
         workflow.Version = CurrentVersion(workflow);
         return workflow;
@@ -199,10 +343,15 @@ public sealed partial class WorkflowStore
         if (bytes.LongLength > MaximumFileBytes) throw new InvalidDataException("Workflow files must be smaller than 32 MB.");
         var snapshot = JsonSerializer.Deserialize<Workflow>(bytes, JsonOptions)!;
         snapshot.Version = CurrentVersion(snapshot);
+        snapshot.EncryptionIdentity=workflow.EncryptionIdentity;
         return snapshot;
     }
 
-    private static void WriteAtomic(string path, Workflow workflow) => WriteAtomic(path, JsonSerializer.SerializeToUtf8Bytes(workflow, JsonOptions));
+    private static void WriteAtomic(string path, Workflow workflow, string? sourceFile = null)
+    {
+        if (Path.GetExtension(path).Equals(".awflow", StringComparison.OrdinalIgnoreCase)) WorkflowDatabase.Write(path, workflow, sourceFile);
+        else WriteAtomic(path, JsonSerializer.SerializeToUtf8Bytes(workflow, JsonOptions));
+    }
 
     private static void WriteAtomic(string path, byte[] json)
     {

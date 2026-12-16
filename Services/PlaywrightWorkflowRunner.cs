@@ -94,10 +94,16 @@ public sealed partial class PlaywrightWorkflowRunner
     private WorkflowStep? _followingCheckpoint, _checkpointAnchor;
     private readonly Dictionary<IPage, long> _navigationEpochs = new(), _navigationBaselines = new();
     private string _stepStage = "preparation";
-    private bool _resumed;
 
     /// <summary>Selects each randomized nest's member for a repetition. Tests can make this deterministic.</summary>
     public StepNests.Chooser NestChooser { get; set; } = StepNests.DefaultChooser;
+
+    internal static bool RequiresPrivateRun(Workflow workflow, Recipes.RecipeRunManifest? manifest)
+    {
+        static bool Private(WorkflowStep s) => s.Enabled && (s.Sensitive || s.IsApiValue || s.Kind == "agent");
+        return workflow.UseAiRecovery || workflow.Steps.Any(Private)
+            || manifest is { MatchingEnabled: true } && manifest.Versions.Any(v => v.Recording.Steps.Any(Private));
+    }
 
     public static void ValidateCapabilities(Workflow workflow)
     {
@@ -115,6 +121,10 @@ public sealed partial class PlaywrightWorkflowRunner
         BeginPauseScope();
         try
         {
+            if (settings.ProfileSession) options.UseRecipeDefault = false;
+            Recipes.RecipeRunPreparation.Prepare(workflow, options);
+            RunCheckpoints.ValidateStart(workflow, options);
+            if (settings.CheckpointRequest != null) settings.CheckpointRequest.Options.RecipeManifest = options.RecipeManifest;
             _evidence.Clear(); _unexpectedDialog = null;
             if (options.RepeatCount is < 1 or > 100) throw new InvalidDataException("Invalid replay count.");
             _signInBefore = WindowsSignInMonitor.Read();
@@ -127,7 +137,7 @@ public sealed partial class PlaywrightWorkflowRunner
                     _currentRepetition = repetition;
                     _pages.Clear(); _resolvedTargets.Clear(); _completedRunVariables.Clear();
                     await RunCoreAsync(workflow, new ReplayOptions { RepeatCount = 1, Speed = options.Speed,
-                        UseWindowsCursor = false, TargetRuntimeSeconds = options.TargetRuntimeSeconds, ErrorObserved = options.ErrorObserved, ErrorRecovered = options.ErrorRecovered, Variables = new(variables, StringComparer.Ordinal), ResumeAtStepId = repetition == 1 ? options.ResumeAtStepId : null }, settings, ct);
+                        UseWindowsCursor = false, UseRecipeDefault = options.UseRecipeDefault, RecipeManifest = options.RecipeManifest, IncludePreviousRecipeVersions = options.IncludePreviousRecipeVersions, TargetRuntimeSeconds = options.TargetRuntimeSeconds, ErrorObserved = options.ErrorObserved, ErrorRecovered = options.ErrorRecovered, Variables = new(variables, StringComparer.Ordinal), ResumeAtStepId = repetition == 1 ? options.ResumeAtStepId : null, ResumeNestChoices = repetition == 1 ? options.ResumeNestChoices : null }, settings, ct);
                     variables.Clear();
                     foreach (var pair in _completedRunVariables) variables[pair.Key] = pair.Value;
                 }
@@ -164,6 +174,7 @@ public sealed partial class PlaywrightWorkflowRunner
     private Action<string>? _scheduledErrorObserved;
     private async Task RunCoreAsync(Workflow workflow, ReplayOptions options, BackgroundBrowserOptions settings, CancellationToken ct)
     {
+        Recipes.RecipeRunPreparation.Prepare(workflow, options);
         _scheduledErrorObserved = options.ErrorObserved;
         ct.ThrowIfCancellationRequested();
         if (!settings.ProfileSession) ValidateCapabilities(workflow); else WorkflowStore.Validate(workflow);
@@ -177,7 +188,9 @@ public sealed partial class PlaywrightWorkflowRunner
         _aiCallsRemaining = _model?.MaximumCallsPerRun ?? 0; _useAiRecovery = workflow.UseAiRecovery; _aiMaxActions = workflow.AiMaxActions;
         _variables = new(options.Variables, StringComparer.Ordinal);
         _naturalScrolling = workflow.NaturalScrolling;
-        _privateRun = workflow.Steps.Any(s => s.Enabled && (s.Sensitive || s.IsApiValue || s.Kind == "agent")) || _variables.Count > 0 || workflow.UseAiRecovery;
+        // Tracing starts before the first step. It cannot be made private retroactively
+        // when a side recipe introduces an API input or a sensitive field.
+        _privateRun = RequiresPrivateRun(workflow, options.RecipeManifest) || _variables.Count > 0;
         if (!settings.ProfileSession && _privateRun && workflow.Steps.Any(s => s.Enabled && s.Kind == "screenshot"))
             throw new InvalidOperationException("Disable screenshot steps for background runs that use API, sensitive, runtime or AI inputs. No browser action has started.");
         _artifacts = Path.GetFullPath(settings.ArtifactsDirectory);
@@ -254,17 +267,38 @@ public sealed partial class PlaywrightWorkflowRunner
             string? reportFailedAction = null;
             string? reportError = null;
             var reportSteps = new List<JobStepResult>();
+            // A return builds fresh objects. Hold alternatives until run end in
+            // case a deferred choice picks a different member on the live page.
+            var alternatives = new Dictionary<(string? Revision, string Step), JobStepResult>();
+            var reported = new HashSet<(string? Revision, string Step)>();
+            var reportingRecipe = options.RecipeManifest?.Versions.Single(v => v.Latest && v.RecipeId == options.RecipeManifest.DefaultRecipeId);
             var runLog = settings.ReportLog ?? (reportSettings != null ? new JobRunLog() : null);
             Action<string>? ownLog = settings.ReportLog == null && runLog != null ? runLog.Add : null;
             if (ownLog != null) Log += ownLog;
             Task CaptureStep(WorkflowStep step, string phase) => JobReporting.CaptureStepAsync(reportSettings, reportId, workflow.Name,
                 settings.ReportIteration, reportStarted, workflow.Steps.IndexOf(step) + 1, step.Sensitive ? "Sensitive field" : step.Label,
-                step.Kind, phase, () => livePage.ScreenshotAsync(new() { Type = ScreenshotType.Png, Timeout = 2500 }), ct);
+                step.Kind, phase, () => livePage.ScreenshotAsync(new() { Type = ScreenshotType.Png, Timeout = 2500 }), ct, reportingRecipe, step.Id);
             void Record(int iteration, WorkflowStep step, string status, DateTimeOffset? started = null, string? error = null)
             {
+                reported.Add((reportingRecipe?.RevisionId, step.Id));
                 reportSteps.Add(new(iteration, workflow.Steps.IndexOf(step) + 1, step.Sensitive ? "Sensitive field" : step.Label,
-                    step.Kind, status, started is { } at ? JobStepResult.Elapsed(at) : null, JobStepResult.Trim(error)));
+                    step.Kind, status, started is { } at ? JobStepResult.Elapsed(at) : null, JobStepResult.Trim(error))
+                { RecipeId = reportingRecipe?.RecipeId, RecipeRevision = reportingRecipe?.RevisionId, RecipeName = reportingRecipe?.Name, StepId = reportingRecipe == null ? null : step.Id });
                 if (status != "Not run") Observations.StepEnded("background", step.Id, step.Sensitive ? "Sensitive field" : step.Label, step.Kind, status, error ?? "");
+            }
+            void RememberAlternatives()
+            {
+                if (workflow.Nests.Count == 0 || settings.ProfileSession) return;
+                for (var i = 0; i < workflow.Steps.Count; i++)
+                {
+                    var member = workflow.Steps[i];
+                    if (!member.Enabled || member.NestId.Length == 0 || member.Status != "Not chosen this run") continue;
+                    var key = (reportingRecipe?.RevisionId, member.Id);
+                    alternatives[key] = new(_currentRepetition, i + 1, member.Sensitive ? "Sensitive field" : member.Label,
+                        member.Kind, "Not chosen", null, null)
+                    { RecipeId = reportingRecipe?.RecipeId, RecipeRevision = reportingRecipe?.RevisionId,
+                        RecipeName = reportingRecipe?.Name, StepId = reportingRecipe == null ? null : member.Id };
+                }
             }
             try
             {
@@ -281,18 +315,21 @@ public sealed partial class PlaywrightWorkflowRunner
                     await closed.Task.WaitAsync(ct);
                     return;
                 }
-                var enabled = workflow.Steps.Where(s => s.Enabled).ToArray();
                 for (var iteration = _currentRepetition; iteration < _currentRepetition + options.RepeatCount; iteration++)
                 {
                     // Randomized nests: exactly one enabled member of each nest runs in this repetition.
-                    var availableNests = new AvailableNestSelection();
+                    var recipes = options.RecipeManifest is { MatchingEnabled: true } manifest ? new Recipes.RecipeRecoveryCoordinator(manifest) : null;
+                    var availableNests = recipes?.CurrentPlan.Available ?? new AvailableNestSelection();
+                using var recipeStatistics = new Recipes.RecipeRunStatistics(workflow, options.RecipeManifest, recipes, m => Log?.Invoke(m));
                 var pacer = new WorkflowPacer(options.TargetRuntimeSeconds);
-                    var steps = StepNests.Plan(workflow, enabled, NestChooser, (nest, pick, members) =>
+                    var straightChoices = new Dictionary<string,string>(options.ResumeNestChoices ?? new(), StringComparer.OrdinalIgnoreCase);
+                    WorkflowStep[] PlanRecipe() => StepNests.Plan(workflow, workflow.Steps, NestChooser, (nest, pick, members) =>
                     {
                         if (nest.ChooseAvailable) { Log?.Invoke($"{nest.Name}: will choose from available options when its question is reached."); return; }
                         foreach (var member in members) if (!ReferenceEquals(member, pick)) member.Status = "Not chosen this run";
                         _evidence.Add(new { iteration, nest = nest.Id, nestMode = nest.Mode, chosen = pick.Id, members = members.Count });
-                    });
+                    }, retained: recipes?.CurrentPlan.Choices ?? straightChoices);
+                    var steps = PlanRecipe();
                     if (iteration > 1)
                     {
                         foreach (var extra in _pages.Where(p => p.Key != "main").Select(p => p.Value).Distinct().ToArray()) await extra.CloseAsync();
@@ -303,7 +340,19 @@ public sealed partial class PlaywrightWorkflowRunner
                     _rhythm = new InputRhythm();
                     Log?.Invoke(_rhythm.Describe());
                     // A recorded initial navigate already opens this page. Visiting twice can repeat site effects.
-                    if (steps[0] is not { Kind: "navigate", Value: not "checkpoint" } || steps[0].Context.Page != "main")
+                    var startPosition = 0;
+                    if (options.ResumeAtStepId is { } resumeAt)
+                    {
+                        startPosition = Array.FindIndex(steps,s => s.Id == resumeAt);
+                        if (startPosition <= 0) throw new InvalidDataException("Restart checkpoint is no longer in the execution plan.");
+                        for (var done = 0; done < startPosition; done++)
+                        {
+                            steps[done].Status = "Done before the restart";
+                            Record(iteration, steps[done], "Skipped", null, "Completed before the worker restarted.");
+                        }
+                        Log?.Invoke($"Continuing after a worker restart at step {startPosition+1} (a page load).");
+                    }
+                    else if (steps[0] is not { Kind: "navigate", Value: not "checkpoint" } || steps[0].Context.Page != "main")
                         await LoadPageAsync(main, Resolve(workflow.StartUrl), 30000, ct);
                     // Workflows with conditions or called groups follow the shared flow controller (identical in both
                     // engines); all others run their steps in order, exactly as before.
@@ -315,10 +364,24 @@ public sealed partial class PlaywrightWorkflowRunner
                         Record(repetition, skipped, "Skipped", null, why == "condition" ? "Skipped by a condition." : "Group runs only when called.");
                         if (why == "condition") Log?.Invoke($"  Skipped '{skipped.Label}' (condition).");
                     };
-                    for (var position = 0; ; position++)
+                    for (var position = startPosition; ; position++)
                     {
                         var step = flow != null ? flow.Next() : position < steps.Length ? steps[position] : null;
-                        if (step == null) break;
+                        if (step == null)
+                        {
+                            if (recipes?.HasReturn == true && await recipes.ReturnAsync(t => CaptureRecipePageAsync(livePage, t), (s,t) => ProbeRecipeTargetAsync(livePage,s,t), Resolve, m => Log?.Invoke(m), ct, probeBatch: (steps, t) => ProbeRecipeTargetsAsync(livePage, steps, t)) is { } returning)
+                            {
+                                RememberAlternatives();
+                                reportingRecipe = returning.Version; returning.Version.Recording.ApplyTo(workflow);
+                                steps = PlanRecipe();
+                                var resume = workflow.Steps[returning.Index];
+                                position = Array.FindIndex(steps, s => s.Id == resume.Id || resume.NestId.Length > 0 && s.NestId == resume.NestId) - 1;
+                                if (position < -1) throw new InvalidOperationException("Side recipe return target is not in the execution plan.");
+                                availableNests = recipes.CurrentPlan.Available; _resolvedTargets.Clear(); _aims.Clear();
+                                continue;
+                            }
+                            break;
+                        }
                         var index = Array.IndexOf(steps, step);
                         ct.ThrowIfCancellationRequested(); CheckDialogs();
                         var remainingSteps = (flow != null ? flow.Upcoming().Skip(1) : steps.Skip(index + 1)).ToArray();
@@ -326,16 +389,8 @@ public sealed partial class PlaywrightWorkflowRunner
                         _followingCheckpoint = following.FirstOrDefault() is { Kind: "navigate", Value: "checkpoint" } checkpoint
                             && checkpoint.Context.Page == step.Context.Page ? checkpoint : null;
                         _checkpointAnchor = following.Skip(_followingCheckpoint == null ? 0 : 1).FirstOrDefault(s => s.Kind is not ("move" or "scroll"));
-                        if (options.ResumeAtStepId is { } resumeAt && iteration == _currentRepetition && flow == null)
-                        {
-                            if (step.Id != resumeAt)
-                            {
-                                if (!_resumed) { step.Status = "Done before the restart"; Record(iteration, step, "Skipped", null, "Completed before the worker restarted; this run continues from a checkpoint."); continue; }
-                            }
-                            else if (!_resumed) { _resumed = true; Log?.Invoke($"Continuing after a worker restart at step {index + 1} '{step.Label}' (a page load); nothing before it is repeated."); }
-                        }
                         if (settings.CheckpointFile != null && settings.CheckpointRequest != null && flow == null && iteration == 1 && step is { Kind: "navigate" } && step.Value != "checkpoint" && index > 0)
-                            RunCheckpoints.Save(settings.CheckpointFile, settings.CheckpointRequest, step, index, _variables, _vars);
+                            RunCheckpoints.Save(settings.CheckpointFile, settings.CheckpointRequest, step, index, _variables, _vars, straightChoices);
                         if (_replacedByRecovery.Remove(step))
                         {
                             options.ErrorRecovered?.Invoke(step.Id);
@@ -354,24 +409,42 @@ public sealed partial class PlaywrightWorkflowRunner
                         _stepStage = "pre-action delay";
                         step.Status = "Running";
                         Progress?.Invoke(new(index, steps.Length, iteration, step.Kind));
+                        Recipes.RecipeContinuation? matchedRecipe = null;
+                        async Task<bool> MatchRecipeAsync()
+                        {
+                            if (recipes == null || flow != null) return false;
+                            matchedRecipe = await recipes.FindAsync(t => CaptureRecipePageAsync(livePage, t),
+                                (s,t) => ProbeRecipeTargetAsync(livePage, s, t), Resolve, m => Log?.Invoke(m), ct,
+                                failedIndex: workflow.Steps.IndexOf(step), executing: workflow,
+                                probeBatch: (batch,t) => ProbeRecipeTargetsAsync(livePage, batch, t));
+                            return matchedRecipe != null;
+                        }
+                        var actionIdentity = reportingRecipe?.RevisionId + ":" + step.Id;
                         var started = DateTimeOffset.UtcNow;
                         try
                         {
                             _stepStage = "target lookup";
                             step = await availableNests.ResolveAsync(workflow, step, (members, token) => ProbeAvailableNestAsync(livePage, members, token), NestChooser, m => Log?.Invoke(m), ct);
                             steps[index] = step;
+                            actionIdentity = reportingRecipe?.RevisionId + ":" + step.Id;
+                            if (recipes != null && AvailableNestSelection.Applies(workflow, step))
+                                recipes.CurrentPlan.Choices[step.NestId] = step.Id;
                             _stepStage = "pre-action delay";
                             await pacer.BeforeAsync(step, remainingSteps, m => Log?.Invoke(m), ct, options.Speed);
                             // Recorded DelayMs belongs before this action, matching interactive replay and exports.
                             if (step.Kind != "wait") await Task.Delay((int)(_rhythm.BeforeAction(step.DelayMs) / options.Speed), ct);
                             await CaptureStep(step, "Before");
+                            if (recipes != null) await recipes.VerifyContinuationAsync(t => CaptureRecipePageAsync(livePage,t), (s,t) => ProbeRecipeTargetAsync(livePage,s,t), ct);
+                            if(recipes!=null)await recipes.VerifyStagedActionAsync(step,t=>CaptureRecipePageAsync(livePage,t),(s,t)=>ProbeRecipeTargetAsync(livePage,s,t),ct);
+                            if (recipes != null) await recipes.ObserveBeforeAsync(t => CaptureRecipePageAsync(livePage, t, false), ct);
                             // A restart must not resume before an action that may change something: the checkpoint (the
                             // last page load) is dropped as such a step begins; the next page load makes a new one.
-                            if (settings.CheckpointFile != null && ActionSafety.MayCommit(step)) RunCheckpoints.Delete(settings.CheckpointFile);
+                            if (settings.CheckpointFile != null && ActionSafety.MayCommit(step)) RunCheckpoints.InvalidateBeforeAction(settings.CheckpointFile);
                             _actionStarted = Observations.Now();
                             var consoleSince = Observations.LastSeq;
                             Observations.BeginAction(step.Id, step.Sensitive ? "Sensitive field" : step.Label, step.Kind);
-                            await ExecuteWithRecoveryAsync(workflow, livePage, step, following, api, ct, options.Speed);
+                            await ExecuteWithRecoveryAsync(workflow, livePage, step, following, api, ct, options.Speed,
+                                _aiRecovery != null && recipes != null && flow == null ? MatchRecipeAsync : null);
                             if (step.Status is "Replaced by AI Recovery" or "Skipped after AI Recovery")
                             {
                                 options.ErrorRecovered?.Invoke(step.Id);
@@ -392,6 +465,13 @@ public sealed partial class PlaywrightWorkflowRunner
                                 if (stop != null) throw new InvalidOperationException(Services.Observation.ConsolePolicy.Explain(stop));
                             }
                             step.Status = "Passed";
+                            if (recipes != null)
+                            {
+                                Recipes.RecipeTargetState? state = null;
+                                if (step.Kind is "fill" or "type" or "select" or "check" or "uncheck")
+                                    try { state = await ProbeRecipeTargetAsync(livePage, step, ct); } catch (Exception) when (!ct.IsCancellationRequested) { /* Redirected fields cannot be reconciled on this page. */ }
+                                recipes.Completed(step, state);
+                            }
                             options.ErrorRecovered?.Invoke(step.Id);
                             reportCompletedSteps++;
                             Record(iteration, step, "Passed", started);
@@ -413,18 +493,42 @@ public sealed partial class PlaywrightWorkflowRunner
                         }
                         catch (Exception ex)
                         {
+                            if (recipes != null && flow == null && Recipes.RecipeRecoveryCoordinator.IsMismatch(ex, _stepStage))
+                            {
+                                if (matchedRecipe == null) await MatchRecipeAsync();
+                                if (matchedRecipe is { } continuation)
+                                {
+                                    Record(iteration, step, "Replaced by recipe", started, continuation.Description);
+                                    if (TestIsolation.Active && RecipeBoundaryForTests != null) await RecipeBoundaryForTests(livePage);
+                                    RememberAlternatives();
+                                    reportingRecipe = continuation.Version;
+                                    continuation.Version.Recording.ApplyTo(workflow);
+                                    foreach (var field in workflow.Steps.Where(s => s.Sensitive)) Observations.AddSecret(field.Value);
+                                    if (_executor == null) PrepareLogic(workflow, context, () => livePage, settings.ProxyServer, options.Speed);
+                                    steps = PlanRecipe();
+                                    var nextEntry = workflow.Steps[continuation.Index];
+                                    var nextPosition = Array.FindIndex(steps, s => s.Id == nextEntry.Id || nextEntry.NestId.Length > 0 && s.NestId == nextEntry.NestId);
+                                    if (nextPosition < 0) throw new InvalidOperationException("The recipe continuation is not in the execution plan.");
+                                    position = nextPosition - 1;
+                                    availableNests = recipes.CurrentPlan.Available; _resolvedTargets.Clear(); _aims.Clear();
+                                    options.ErrorRecovered?.Invoke(step.Id);
+                                    continue;
+                                }
+                            }
                             options.ErrorObserved?.Invoke(step.Id);
                             BrowserCrashGuard.Trace("bg: step failed " + ex.GetType().Name + " at " + string.Join(" / ", (ex.StackTrace ?? "").Split('\n').Take(4).Select(l => l.Trim())));   // where it failed (test traces only; no values)
                             step.Status = "Failed";
                             await CaptureStep(step, "Failed");
                             BrowserCrashGuard.Trace("bg: failure captured");
-                            reportFailedStep = index + 1; reportFailedAction = step.Kind;
+                            reportFailedStep = workflow.Steps.IndexOf(step) + 1; reportFailedAction = step.Kind;
                             // Marked so the studio can offer a repair when someone next opens it.
                             var reason = (RepairPlanner.IsWebsiteChange(_stepStage, ex) ? RepairPlanner.WebsiteChangedMessage + " " : "") + SafeFailure(ex) + " Stage: " + _stepStage + ".";
                             if (step is { Kind: "navigate", Value: "checkpoint" } && WorkflowLogic.MisplacedNavigationWaits(workflow.Steps).FirstOrDefault(m => ReferenceEquals(workflow.Steps[m.StepIndex], step)) is { } misplaced)
                                 reason += " Likely cause: " + misplaced.Message;
+                            if (reportingRecipe != null)
+                                reason += $" Recipe '{reportingRecipe.Name}' v{reportingRecipe.Number}.";
                             Record(iteration, step, "Failed", started, reason);
-                            reportError = $"Step {index + 1} ({step.Kind}) failed: {reason}";
+                            reportError = $"Step {workflow.Steps.IndexOf(step) + 1} ({step.Kind}) failed: {reason}";
                             // The rest of this repetition never ran.
                             foreach (var rest in steps.Skip(index + 1)) Record(iteration, rest, "Not run");
                             // Network & Console Intelligence: what the page and the server did in response (observed evidence only).
@@ -437,19 +541,20 @@ public sealed partial class PlaywrightWorkflowRunner
                                 if (Services.Observation.FailureDiagnosis.Explain(step, Observations, performed) is { } diagnosis)
                                 {
                                     reason += " " + diagnosis.Summary;
-                                    reportError = $"Step {index + 1} ({step.Kind}) failed: {reason}";
+                                    reportError = $"Step {workflow.Steps.IndexOf(step) + 1} ({step.Kind}) failed: {reason}";
                                     Log?.Invoke("Diagnosis: " + diagnosis.Summary);
                                     foreach (var line in diagnosis.Evidence) Log?.Invoke("  evidence: " + line);
                                     network = new { diagnosis = diagnosis.Summary, diagnosis.Certainty, evidence = diagnosis.Evidence };
                                 }
                             }
                             catch (Exception) { /* the diagnosis is additional; the failure stands without it */ }
+                            Log?.Invoke(reportError);
                             BrowserCrashGuard.Trace("bg: diagnosed");
                             var observation = await ObserveFailureAsync(livePage, step);
                             BrowserCrashGuard.Trace("bg: observed");
                             _evidence.Add(new { index, iteration, step.Id, step.Kind, status = "Failed", reason, stage = _stepStage, observation, network, diagnostic = ex.GetType().Name + "\n" + ex.StackTrace, started });
-                            var failure = new InvalidOperationException($"Step {index + 1} ({step.Kind}) failed: {reason}", ex);
-                            failure.Data["WorkflowStep"] = index + 1;
+                            var failure = new InvalidOperationException($"Step {workflow.Steps.IndexOf(step) + 1} ({step.Kind}) failed: {reason}", ex);
+                            failure.Data["WorkflowStep"] = workflow.Steps.IndexOf(step) + 1;
                             failure.Data["WorkflowAction"] = step.Kind;
                             failure.Data["WorkflowStage"] = _stepStage;
                             throw failure;
@@ -460,11 +565,11 @@ public sealed partial class PlaywrightWorkflowRunner
                             if (_observer != null && !livePage.IsClosed && !ct.IsCancellationRequested) await _observer.CollectPageErrorsAsync(livePage);
                             Observations.EndAction();
                             var acted = _stepStage is not ("pre-action delay" or "target lookup" or "pointer positioning" or "input preparation");
-                            if (Ledger.Assess(step, index + 1, Observations, acted) is { } committed)
+                            if (Ledger.Assess(step, index + 1, Observations, acted, actionIdentity) is { } committed)
                             {
                                 Log?.Invoke($"  Step {index + 1} {committed.Evidence}: if this run fails later it is not repeated automatically.");
                                 // A restart must not resume at or before it either (a page load that itself sent the order).
-                                RunCheckpoints.Delete(settings.CheckpointFile);
+                                RunCheckpoints.InvalidateBeforeAction(settings.CheckpointFile);
                             }
                             _stepInput = null; await SaveEvidenceAsync();
                             BrowserCrashGuard.Trace("bg: step finally done");
@@ -478,6 +583,7 @@ public sealed partial class PlaywrightWorkflowRunner
                     }
                     if (_popups.Count > 0 || _downloads.Count > 0 || _dialogs.Count > 0)
                         throw new InvalidOperationException("An armed popup, download or dialog was not completed. Add its wait step or trigger.");
+                    recipeStatistics.Succeeded = true;
                 }
                 _completedRunVariables = new(_variables, StringComparer.Ordinal);
                 settings.CompletedVariables?.Invoke(new Dictionary<string, string>(_variables, StringComparer.Ordinal));
@@ -490,6 +596,10 @@ public sealed partial class PlaywrightWorkflowRunner
                 if (_executor?.ConditionSummary() is { Count: > 0 } conditionSummary) foreach (var line in conditionSummary) Log?.Invoke(line);
                 if (ownLog != null) Log -= ownLog;
                 BrowserCrashGuard.Trace("bg: run finally");
+                RememberAlternatives();
+                foreach (var (key, row) in alternatives)
+                    if (!reported.Contains(key)) reportSteps.Add(row);
+                if (TestIsolation.Active) RecipeReportForTests?.Invoke(reportSteps);
                 if (liveScreenshots != null) await liveScreenshots.DisposeAsync();
                 await JobReporting.CompleteAsync(reportSettings, workflow.Name, settings.ReportIteration, reportStarted,
                     reportSucceeded ? "success" : ct.IsCancellationRequested ? "cancelled" : "failed",
@@ -771,6 +881,15 @@ public sealed partial class PlaywrightWorkflowRunner
         ILocator? target = null;
         _stepStage = "target lookup";
         if (selector.Length > 0 || step.Candidates.Count > 0) target = await FindAsync(page, step, ct, speed);
+        // Resolve visibility before pointer/keyboard dispatch or fetching rotating API data.
+        // A hidden locator returned by FindAsync is identity evidence, not an action yet.
+        // Keep its timeout in target lookup so recipe recovery can run safely.
+        if(target!=null && step.Kind is "click" or "doubleClick" or "rightClick" or "move" or "fill" or "type" or "key" or "check" or "uncheck" or "select") {
+            try { await WaitAsync(()=>target.IsVisibleAsync(),timeout,ct); }
+            catch(System.TimeoutException) when(!ct.IsCancellationRequested) {
+                throw new TargetUnavailableException("Target unavailable: the recorded control did not become visible before its timeout. No input action was dispatched.");
+            }
+        }
         if (target != null) _resolvedTargets[step.Id] = target;
         if (target == null && step.Kind is not ("key" or "type")) throw new InvalidOperationException("This action requires a selector.");
         // Fetch once after target discovery. Response data is never reinterpreted as template syntax.
@@ -828,7 +947,10 @@ public sealed partial class PlaywrightWorkflowRunner
         _stepStage = "browser action";
         switch (step.Kind)
         {
-            case "click": await ClickGuardedAsync(target!, step); break;
+            case "click":
+                if (!await TryClickChoiceOverlayAsync(target!, step, ct))
+                    await ClickGuardedAsync(target!, step);
+                break;
             case "doubleClick": await target!.DblClickAsync(new() { Delay = _rhythm.PressHold(), Position = AimOf(target) }); break;
             case "rightClick": await target!.ClickAsync(new() { Button = MouseButton.Right, Delay = _rhythm.PressHold(), Position = AimOf(target) }); break;
             case "move": await target!.HoverAsync(); break;
@@ -974,7 +1096,7 @@ public sealed partial class PlaywrightWorkflowRunner
                     try
                     {
                         if (!await locator.EvaluateAsync<bool>("(element, first) => element === first", first))
-                            throw new InvalidOperationException("Fallback candidates identify different elements. Retarget the step before replay.");
+                            throw new TargetAmbiguousException("Fallback candidates identify different elements. Retarget the step before replay.");
                     }
                     finally { await first.DisposeAsync(); }
                 }

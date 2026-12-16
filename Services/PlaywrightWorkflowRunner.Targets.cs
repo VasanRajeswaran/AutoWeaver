@@ -61,7 +61,7 @@ public sealed partial class PlaywrightWorkflowRunner
         if (count == 0) return null;
         if (count == 1) return locator;
         var visible = locator.Filter(new() { Visible = true });
-        if (await visible.CountAsync().WaitAsync(ct) != 1) throw new InvalidOperationException(ambiguous);
+        if (await visible.CountAsync().WaitAsync(ct) != 1) throw new TargetAmbiguousException(ambiguous);
         Log?.Invoke($"The selector matched {count} elements; only one is visible, so that one is used.");
         return visible;
     }
@@ -472,7 +472,7 @@ e => {
                     Log?.Invoke($"'{step.Label}': the saved selector no longer identifies the element; the recorded hints identify one clearly: {string.Join("; ", last.Reasons)}.");
                     return chosen;
                 }
-                if (ambiguous) throw new InvalidOperationException("The target is ambiguous: several elements fit the recorded target" + (last.Reasons.Count > 0 ? " (" + string.Join("; ", last.Reasons) + ")" : "") + ".");
+                if (ambiguous) throw new TargetAmbiguousException("The target is ambiguous: several elements fit the recorded target" + (last.Reasons.Count > 0 ? " (" + string.Join("; ", last.Reasons) + ")" : "") + ".");
             }
             var spent = await DiscoverAsync(page, step, discovery, elapsed, speed, ct);
             excluded += spent;
@@ -481,7 +481,7 @@ e => {
         if (_useAiRecovery && !step.Sensitive && step.Outcome != null && step.Kind is not ("waitFor" or "waitHidden" or "waitText" or "assertText" or "extract"))
             return await RecoverWithAiAsync(page, step, ct);
         if (last?.Status == "ambiguous")
-            throw new InvalidOperationException("The target is ambiguous: several elements fit the recorded target equally well (" + string.Join("; ", last.Reasons) + ").");
+            throw new TargetAmbiguousException("The target is ambiguous: several elements fit the recorded target equally well (" + string.Join("; ", last.Reasons) + ").");
         if (contradiction != null)
             throw new System.TimeoutException($"Target unavailable: the recorded position now holds a different element ({contradiction}), and nothing else matches what was recorded.");
         throw new System.TimeoutException("Target unavailable: no saved way to find it matched the page" + (last?.Reasons.Count > 0 ? " (" + string.Join("; ", last.Reasons) + ")" : "") + ".");

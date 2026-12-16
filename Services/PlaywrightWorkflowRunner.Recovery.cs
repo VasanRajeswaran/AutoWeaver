@@ -46,7 +46,8 @@ public sealed partial class PlaywrightWorkflowRunner
     }
 
     /// <summary>Runs a recorded step; a website-change failure in a scheduled run with AI Recovery Mode gets recovered, then the same step is retried.</summary>
-    private async Task ExecuteWithRecoveryAsync(Workflow workflow, IPage page, WorkflowStep step, IReadOnlyList<WorkflowStep> following, ApiValueProvider api, CancellationToken ct, double speed)
+    private async Task ExecuteWithRecoveryAsync(Workflow workflow, IPage page, WorkflowStep step, IReadOnlyList<WorkflowStep> following, ApiValueProvider api, CancellationToken ct, double speed,
+        Func<Task<bool>>? matchBeforeAi)
     {
         for (var attempt = 0; ; attempt++)
         {
@@ -54,6 +55,10 @@ public sealed partial class PlaywrightWorkflowRunner
             catch (Exception ex) when (_aiRecovery != null && attempt < 3 && !ct.IsCancellationRequested && Recoverable(_stepStage, ex) && _aiRecovery.CanStartIncident
                 && step.Kind is not ("manual" or "agent") && !step.Sensitive)
             {
+                // Scheduled AI recovery can act, skip or replace a step. Give a
+                // verified recording first refusal before any such intervention.
+                if (matchBeforeAi != null && Recipes.RecipeRecoveryCoordinator.IsMismatch(ex, _stepStage)
+                    && await matchBeforeAi()) throw;
                 _scheduledErrorObserved?.Invoke(step.Id);
                 var failure = _stepStage switch
                 {

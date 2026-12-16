@@ -44,7 +44,7 @@ public sealed class StepKindBrushConverter : IValueConverter
                     new(Color.FromArgb(0x30, color.R, color.G, color.B), 0),
                     new(Color.FromArgb(0x12, color.R, color.G, color.B), 1),
                 }, new System.Windows.Point(0, 0), new System.Windows.Point(1, 1)),
-                "edge" => new SolidColorBrush(Color.FromArgb(0x3C, color.R, color.G, color.B)),
+                "edge" => new SolidColorBrush(Color.FromArgb(0x2C, color.R, color.G, color.B)),
                 _ => new SolidColorBrush(color),
             };
             brush.Freeze();

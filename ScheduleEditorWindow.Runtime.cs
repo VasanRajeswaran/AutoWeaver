@@ -9,13 +9,13 @@ namespace AutoWeaver;
 public sealed partial class ScheduleEditorWindow
 {
     private readonly TextBox _runtimeGap = new() { Width = 65 };
-    private readonly CheckBox _variableDelay = new() { Content = "Add variable delay" };
+    private readonly CheckBox _variableDelay = new() { Content = "Add Variable Delay" };
     private readonly TextBox _runtimeMin = new() { Width = 65 }, _runtimeMax = new() { Width = 65 }, _errorTimeout = new() { Width = 65 };
 
     private UIElement RuntimePanel()
     {
         var panel = new StackPanel();
-        panel.Children.Add(UiTheme.SectionTitle("Runtime and error handling"));
+        panel.Children.Add(UiTheme.SectionTitle("Runtime And Error Handling"));
         panel.Children.Add(_variableDelay);
         var range = new WrapPanel();
         range.Children.Add(UiTheme.Help("Delayed by how long? "));

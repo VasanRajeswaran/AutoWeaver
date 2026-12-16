@@ -64,13 +64,13 @@ public partial class MainWindow
             "How recording groups new steps, how replays move the mouse, and when the Studio's browser is released.",
             "auto group page recording mouse input real browser memory release", S(studio, (m, _) => m.GeneralSettingsPage())),
 
-        new("user-agents", "Browser", "User agents", "window_new_20_regular",
+        new("user-agents", "Browser", "User Agents", "window_new_20_regular",
             "The browser identity automatic runs use, and your saved user-agent profiles.",
             "user agent identity profile chrome edge firefox safari rotate native", S(studio, (m, s) => m.BrowserSource(s).TakeTab("User agents")), NeedsIdleStudio: true),
-        new("privacy", "Browser", "Privacy & tracking", "shield_checkmark_20_regular",
+        new("privacy", "Browser", "Privacy & Tracking", "shield_checkmark_20_regular",
             "Tracking protection for the embedded browser, and clearing stored browsing data.",
             "tracking protection strict balanced cookies cache history clear data", S(studio, (m, s) => m.BrowserSource(s).TakeTab("Privacy")), NeedsIdleStudio: true),
-        new("appearance", "Browser", "Run hints", "keyboard_20_regular",
+        new("appearance", "Browser", "Run Hints", "keyboard_20_regular",
             "The keyboard shortcut reminder shown in the browser during Studio runs.",
             "appearance keyboard shortcut hint ctrl alt", S(studio, (m, s) => m.BrowserSource(s).TakeTab("Appearance")), NeedsIdleStudio: true),
 
@@ -83,11 +83,11 @@ public partial class MainWindow
         new("proxies", "Network", "Proxies", "link_20_regular",
             "HTTP, HTTPS and SOCKS5 proxies for browsing and workflow runs.",
             "proxy socks5 http https upstream", S(studio, (m, s) => m.BrowserSource(s).TakeTab("Proxies")), NeedsIdleStudio: true),
-        new("kill-switch", "Network", "Kill switch", "shield_20_regular",
+        new("kill-switch", "Network", "Kill Switch", "shield_20_regular",
             "Server preflight, and the Windows Firewall kill switch for AutoWeaver's browsers.",
             "kill switch firewall leak preflight block emergency", s => s.Source(() => new KillSwitchWindow()).TakeContent()),
 
-        new("ai-agents", "AI", "Agents & connections", "sparkle_20_regular",
+        new("ai-agents", "AI", "Agents & Connections", "sparkle_20_regular",
             "OpenAI, Claude, Gemini, Azure OpenAI and local agents: add one, set its key and test the connection.",
             "ai agent openai claude gemini azure chatgpt key provider connection", AgentsPage(studio), Shown: AgentsSection("Agents")),
         new("ai-models", "AI", "Models", "arrow_sync_20_regular",
@@ -99,27 +99,27 @@ public partial class MainWindow
         new("local-ai", "AI", "Local AI", "tab_desktop_20_regular",
             "A small AI model that runs on this computer: nothing leaves the PC.",
             "local ai model offline gpu cpu install", s => s.Source(() => new LocalAiWindow()).TakeContent()),
-        new("autonomous", "AI", "Autonomous task AI", "cursor_click_20_regular",
+        new("autonomous", "AI", "Autonomous Task AI", "cursor_click_20_regular",
             "The hosted model used by the older Autonomous task step.",
             "autonomous task hosted model endpoint api key", s => s.Source(() => new HostedModelWindow()).TakeContent(), NeedsIdleStudio: true),
-        new("ai-data", "AI", "AI data & keys", "braces_variable_20_regular",
+        new("ai-data", "AI", "AI Data & Keys", "braces_variable_20_regular",
             "Model checks, where agent data is kept, saved keys, and Sign in with ChatGPT.",
             "ai settings data keys remove chatgpt sign in usage ledger", AgentsPage(studio), Shown: AgentsSection("Settings")),
 
-        new("jobs", "Integrations", "Jobs server", "arrow_upload_20_regular",
+        new("jobs", "Integrations", "Jobs Server", "arrow_upload_20_regular",
             "Run reports, screenshots and the schedule on your AW Jobs website.",
             "jobs server report screenshots website schedule publish", s => studio != null ? studio.JobsPage(s) : s.Source(() => new JobsServerWindow()).TakeContent()),
-        new("alerts", "Integrations", "WhatsApp alerts", "chat_bubbles_question_20_regular",
+        new("alerts", "Integrations", "WhatsApp Alerts", "chat_bubbles_question_20_regular",
             "Error alerts sent to a WhatsApp number.",
             "whatsapp alert notification error message", S(studio, (m, s) => m.BrowserSource(s).TakeTab("WhatsApp")), NeedsIdleStudio: true),
 
-        new("updates", "System", "Browser & engine updates", "arrow_download_20_regular",
+        new("updates", "System", "Browser & Engine Updates", "arrow_download_20_regular",
             "Patchright and the private background browser: versions, automatic updates, history and rollback.",
             "update engine patchright browser version rollback chrome edge", s => s.Source(() => new EngineUpdatesWindow()).TakeContent()),
-        new("server-worker", "System", "Server worker", "calendar_clock_20_regular",
+        new("server-worker", "System", "Server Worker", "calendar_clock_20_regular",
             "Runs scheduled workflows in the background, even when the Studio is closed.",
             "server worker service background scheduled install", s => s.Source(() => new ServerWorkerWindow()).TakeContent(), NeedsIdleStudio: true),
-        new("display-driver", "System", "Display driver", "tab_desktop_20_regular",
+        new("display-driver", "System", "Display Driver", "tab_desktop_20_regular",
             "A virtual display, so unattended runs have a screen when no monitor is connected.",
             "display driver virtual monitor resolution unattended", s => s.Source(() => new DisplayDriverWindow()).TakeContent(), NeedsIdleStudio: true),
     ];
@@ -166,6 +166,17 @@ public partial class MainWindow
     {
         var page = new StackPanel { Margin = HostableWindow.PagePadding, MaxWidth = 860, HorizontalAlignment = HorizontalAlignment.Left };
 
+        var keepWorker = new CheckBox { Content = "Keep Server Worker running after Studio closes", IsChecked = _browserSettings.KeepServerWorkerRunningAfterStudioCloses, FontWeight = FontWeights.SemiBold };
+        keepWorker.Click += (_, _) =>
+        {
+            var previous = _browserSettings.KeepServerWorkerRunningAfterStudioCloses;
+            _browserSettings.KeepServerWorkerRunningAfterStudioCloses = keepWorker.IsChecked == true;
+            try { _browserSettingsStore.Save(_browserSettings); }
+            catch (Exception ex) { _browserSettings.KeepServerWorkerRunningAfterStudioCloses = previous; keepWorker.IsChecked = previous; _settingsWindow?.Status("Could not save closing preference: " + ex.Message); }
+        };
+        page.Children.Add(Section("Closing AutoWeaver", keepWorker,
+            "Off by default: closing Studio cancels active worker runs and stops the worker. Turn on to keep scheduled runs available after Studio closes. Studio's own browser always closes."));
+
         // Recording
         var autoGroup = new CheckBox { Content = "Auto-group recorded steps by page", IsChecked = _browserSettings?.AutoGroupStepsByPage == true, FontWeight = FontWeights.SemiBold };
         autoGroup.Click += (_, _) =>
@@ -199,7 +210,7 @@ public partial class MainWindow
             modes.Children.Add(radio);
             var help = UiTheme.Help(hint); help.Margin = new Thickness(24, 2, 0, 0); modes.Children.Add(help);
         }
-        page.Children.Add(Section("Replay input", modes, "How runs move the mouse and type. Applies to every workflow from its next run."));
+        page.Children.Add(Section("Replay Input", modes, "How runs move the mouse and type. Applies to every workflow from its next run."));
 
         // Browser memory
         var release = new CheckBox { Content = "Intelligent browser memory management", IsChecked = _browserSettings?.ReleaseUnusedBrowser == true, FontWeight = FontWeights.SemiBold };
@@ -208,10 +219,10 @@ public partial class MainWindow
             SetReleaseBrowserSetting(release.IsChecked == true);
             _settingsWindow?.Status(release.IsChecked == true ? "Unused browser processes are released automatically." : "The Studio browser stays running once started.");
         };
-        page.Children.Add(Section("Browser memory", release,
+        page.Children.Add(Section("Browser Memory", release,
             "Automatically releases unused browser processes when no browser session or workflow needs them. Browsers start again when required."));
 
-        var folder = UiTheme.Button("Open workspace folder", () => Folder_Click(this, new RoutedEventArgs()));
+        var folder = UiTheme.Button("Open Workspace Folder", () => Folder_Click(this, new RoutedEventArgs()));
         page.Children.Add(Section("Workspace", UiTheme.ActionRow(folder), "Saved workflows: " + _store.DirectoryPath));
         return new ScrollViewer { Content = page, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
     }

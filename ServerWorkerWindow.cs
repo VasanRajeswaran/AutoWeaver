@@ -7,10 +7,10 @@ public sealed class ServerWorkerWindow : HostableWindow
     public ServerWorkerWindow()
     {
         SetResourceReference(StyleProperty, typeof(Window));
-        Title = "AutoWeaver · Server worker"; Width = 620; Height = 490; SizeToContent = SizeToContent.Manual;
+        Title = "AutoWeaver · Server Worker"; Width = 620; Height = 490; SizeToContent = SizeToContent.Manual;
         ResizeMode = ResizeMode.NoResize; WindowStartupLocation = WindowStartupLocation.CenterOwner;
         var panel = new StackPanel { Margin = new Thickness(24) };
-        panel.Children.Add(UiTheme.PageTitle("Server worker"));
+        panel.Children.Add(UiTheme.PageTitle("Server Worker"));
         panel.Children.Add(new TextBlock { Text = "Run scheduled workflows after Windows sign-out. The server worker starts with Windows and remains active when the desktop app closes. Keep this release folder in its current location.", TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0,12,0,16) });
         panel.Children.Add(new TextBlock { Text = "Windows account" });
         panel.Children.Add(new TextBox { Text = ServerWorkerInstaller.Account, IsReadOnly = true, Margin = new Thickness(0,6,0,12) });
@@ -20,7 +20,7 @@ public sealed class ServerWorkerWindow : HostableWindow
         var status = new TextBlock { TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0,12,0,12) }; panel.Children.Add(status);
         var buttons = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
         var close = new Button { Content = "Close", IsCancel = true, Margin = new Thickness(0,0,8,0) };
-        var install = new Button { Content = "Install and start", IsDefault = true }; install.SetResourceReference(StyleProperty,"Primary");
+        var install = new Button { Content = "Install And Start", IsDefault = true }; install.SetResourceReference(StyleProperty,"Primary");
         buttons.Children.Add(close); buttons.Children.Add(install); panel.Children.Add(buttons); Content = panel;
         var busy = false;
         Closing += (_, e) => { if (busy) e.Cancel = true; else password.Clear(); };

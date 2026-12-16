@@ -32,7 +32,7 @@ public sealed class UserAgentCatalogWindow : Window
     public UserAgentCatalogWindow(IReadOnlyList<CatalogAgent> catalog, IEnumerable<string> savedUserAgents, int room)
     {
         SetResourceReference(StyleProperty, typeof(Window));
-        Title = "AutoWeaver · User-agent catalog"; Width = 680; Height = 640; MinWidth = 520; MinHeight = 420;
+        Title = "AutoWeaver · User-Agent Catalog"; Width = 680; Height = 640; MinWidth = 520; MinHeight = 420;
         WindowStartupLocation = WindowStartupLocation.CenterOwner; ShowInTaskbar = false;
         var muted = (Brush)Application.Current.Resources["Muted"];
         var saved = new HashSet<string>(savedUserAgents, StringComparer.Ordinal);
@@ -66,7 +66,7 @@ public sealed class UserAgentCatalogWindow : Window
         Quick("Chromium-based", "Select the shown entries that match this browser's engine", row => row.Agent.SameEngine);
         Quick("All shown", "Select every shown entry", _ => true);
         Quick("None", "Clear the shown selection", _ => false);
-        var add = new Button { Content = "Add selected", Style = (Style)Application.Current.Resources["Primary"], IsDefault = true, Margin = new Thickness(8, 0, 0, 0) };
+        var add = new Button { Content = "Add Selected", Style = (Style)Application.Current.Resources["Primary"], IsDefault = true, Margin = new Thickness(8, 0, 0, 0) };
         add.Click += (_, _) => DialogResult = true;
         var cancel = new Button { Content = "Cancel", IsCancel = true, Margin = new Thickness(8, 0, 0, 0) };
         DockPanel.SetDock(cancel, Dock.Right); DockPanel.SetDock(add, Dock.Right);

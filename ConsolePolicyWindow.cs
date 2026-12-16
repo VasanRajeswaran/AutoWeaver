@@ -23,7 +23,7 @@ public sealed class ConsolePolicyWindow : Window
 
     public ConsolePolicyWindow(ConsolePolicy? current)
     {
-        Title = "Page errors during runs";
+        Title = "Page Errors During Runs";
         Width = 620; Height = 520; MinWidth = 480; MinHeight = 400;
         WindowStartupLocation = WindowStartupLocation.CenterOwner; ShowInTaskbar = false;
         SetResourceReference(StyleProperty, typeof(Window));
@@ -53,15 +53,15 @@ public sealed class ConsolePolicyWindow : Window
         DockPanel.SetDock(buttons, Dock.Bottom); root.Children.Add(buttons);
 
         var ruleTools = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 6, 0, 0) };
-        var add = new Button { Content = "Add rule", Margin = new Thickness(0, 0, 8, 0) }; add.SetResourceReference(StyleProperty, "Secondary");
-        var remove = new Button { Content = "Remove selected" }; remove.SetResourceReference(StyleProperty, "Secondary");
+        var add = new Button { Content = "Add Rule", Margin = new Thickness(0, 0, 8, 0) }; add.SetResourceReference(StyleProperty, "Secondary");
+        var remove = new Button { Content = "Remove Selected" }; remove.SetResourceReference(StyleProperty, "Secondary");
         ruleTools.Children.Add(add); ruleTools.Children.Add(remove);
         DockPanel.SetDock(ruleTools, Dock.Bottom); root.Children.Add(ruleTools);
 
         foreach (var rule in current?.Rules ?? []) _rules.Add(new RuleRow { Contains = rule.Contains, Action = rule.Action });
         var grid = new DataGrid { ItemsSource = _rules, AutoGenerateColumns = false, CanUserAddRows = false, HeadersVisibility = DataGridHeadersVisibility.Column, MinHeight = 120 };
         AutomationProperties.SetName(grid, "Rules for particular page errors");
-        grid.Columns.Add(new DataGridTextColumn { Header = "When the message contains", Binding = new Binding(nameof(RuleRow.Contains)) { UpdateSourceTrigger = UpdateSourceTrigger.PropertyChanged }, Width = new DataGridLength(1, DataGridLengthUnitType.Star) });
+        grid.Columns.Add(new DataGridTextColumn { Header = "When The Message Contains", Binding = new Binding(nameof(RuleRow.Contains)) { UpdateSourceTrigger = UpdateSourceTrigger.PropertyChanged }, Width = new DataGridLength(1, DataGridLengthUnitType.Star) });
         grid.Columns.Add(new DataGridComboBoxColumn
         {
             Header = "Then", Width = new DataGridLength(170), ItemsSource = Choices.Select(c => new KeyValuePair<string, string>(c.Value, c.Label)).ToList(),

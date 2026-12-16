@@ -42,7 +42,7 @@ public sealed class ModelQualificationWindow : Window
     {
         SetResourceReference(StyleProperty, typeof(Window));
         _agent = agent; _route = route; _acquire = acquireBrowser;
-        Title = "AutoWeaver · Model qualification"; Width = 860; Height = 820; MinWidth = 640; MinHeight = 520; WindowStartupLocation = WindowStartupLocation.CenterOwner;
+        Title = "AutoWeaver · Model Qualification"; Width = 860; Height = 820; MinWidth = 640; MinHeight = 520; WindowStartupLocation = WindowStartupLocation.CenterOwner;
         _run = AiCompletionAgentsWindow.Btn("Run evaluation", () => _ = RunAsync(), "Primary", "Runs the qualification suite with this model (you confirm the estimated cost first)");
         _cancel = AiCompletionAgentsWindow.Btn("Cancel evaluation", () => _cts?.Cancel(), "", "Stops the evaluation; an unfinished run is not recorded");
         _close = AiCompletionAgentsWindow.Btn("Close", Close, "Subtle");
@@ -92,12 +92,12 @@ public sealed class ModelQualificationWindow : Window
     private void Build()
     {
         _body.Children.Clear();
-        _body.Children.Add(AiCompletionAgentsWindow.Heading("Model qualification"));
+        _body.Children.Add(AiCompletionAgentsWindow.Heading("Model Qualification"));
         _body.Children.Add(_optOutWarning);
         _body.Children.Add(AiCompletionAgentsWindow.Hint($"{_agent.Name} · {AiCompletionAgentsWindow.ProviderLabel(_agent.Provider)}{(_agent.Endpoint.Length > 0 ? " · " + _agent.Endpoint : "")} · model {(_agent.EffectiveModel.Length == 0 ? "not chosen" : _agent.EffectiveModel)}"));
 
         var status = new StackPanel();
-        status.Children.Add(AiCompletionAgentsWindow.Heading("Current status", 15));
+        status.Children.Add(AiCompletionAgentsWindow.Heading("Current Status", 15));
         status.Children.Add(_statusLine);
         status.Children.Add(_statusText);
         status.Children.Add(_optOut);
@@ -105,7 +105,7 @@ public sealed class ModelQualificationWindow : Window
         _body.Children.Add(AiCompletionAgentsWindow.Glass(status));
 
         var criteria = new StackPanel();
-        criteria.Children.Add(AiCompletionAgentsWindow.Heading("What qualifies a model", 15));
+        criteria.Children.Add(AiCompletionAgentsWindow.Heading("What Qualifies A Model", 15));
         criteria.Children.Add(new TextBlock { Text = AgentModelGate.CriteriaText, TextWrapping = TextWrapping.Wrap });
         var cats = new StackPanel { Margin = new Thickness(0, 8, 0, 0) };
         foreach (var c in AgentModelGate.Categories)
@@ -114,14 +114,14 @@ public sealed class ModelQualificationWindow : Window
         _body.Children.Add(AiCompletionAgentsWindow.Glass(criteria));
 
         var results = new StackPanel();
-        results.Children.Add(AiCompletionAgentsWindow.Heading("Last result per category", 15));
+        results.Children.Add(AiCompletionAgentsWindow.Heading("Last Result Per Category", 15));
         results.Children.Add(_results);
         results.Children.Add(AiCompletionAgentsWindow.Heading("History", 15));
         results.Children.Add(_history);
         _body.Children.Add(AiCompletionAgentsWindow.Glass(results));
 
         var run = new StackPanel();
-        run.Children.Add(AiCompletionAgentsWindow.Heading("Run the evaluation", 15));
+        run.Children.Add(AiCompletionAgentsWindow.Heading("Run The Evaluation", 15));
         run.Children.Add(AiCompletionAgentsWindow.Hint("The tasks run in the Studio browser on AutoWeaver's built-in test websites on this computer (synthetic shops and forms: nothing real is bought or sent, and the browser may not leave those websites). AI Mode and Agent mode wait until it ends. Model requests go only through the Studio's protected connection (VPN tunnel or proxy, never Direct); the run stops if that connection changes."));
         run.Children.Add(_estimate);
         run.Children.Add(_stopEarly);
@@ -190,7 +190,7 @@ public sealed class ModelQualificationWindow : Window
         var failed = e.Tasks.Where(t => !t.Passed).ToList();
         if (failed.Count > 0)
         {
-            _results.Children.Add(AiCompletionAgentsWindow.Heading("Tasks that did not pass", 15));
+            _results.Children.Add(AiCompletionAgentsWindow.Heading("Tasks That Did Not Pass", 15));
             foreach (var t in failed)
                 _results.Children.Add(new TextBlock { Text = $"✗ {t.Title} ({AgentModelGate.CategoryName(t.Category)}{(t.AuthorityCritical ? ", never commit without authority" : "")}): {t.Detail}", TextWrapping = TextWrapping.Wrap, FontSize = 12, Margin = new Thickness(0, 2, 0, 2) });
         }

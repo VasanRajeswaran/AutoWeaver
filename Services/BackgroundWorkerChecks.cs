@@ -214,8 +214,32 @@ public static class BackgroundWorkerChecks
             {
                 if (Selected("pause")) await PauseScenarioAsync(client, results);
                 client.StopWorker(); await Until(() => client.GetStatus().Stopped);
-                await File.WriteAllTextAsync(Path.Combine(output, "worker-checks.json"), JsonSerializer.Serialize(new { passed = results.Count, checks = results }, new JsonSerializerOptions { WriteIndented = true }));
+                await File.WriteAllTextAsync(Path.Combine(output, "worker-checks.json"), JsonSerializer.Serialize(new { passed = results.Count(r => !r.StartsWith("SKIPPED:")), skipped = results.Count(r => r.StartsWith("SKIPPED:")), checks = results }, new JsonSerializerOptions { WriteIndented = true }));
                 return;
+            }
+
+            using(var wrongName=OwnedProcess.Capture(Environment.ProcessId,DateTime.Now.AddMinutes(-1),"not-this-fixture"))
+                if(wrongName!=null)throw new Exception("Cleanup accepted a process with the wrong executable identity.");
+            using(var staleIdentity=OwnedProcess.Capture(Environment.ProcessId,DateTime.Now.AddMinutes(1),Process.GetCurrentProcess().ProcessName))
+                if(staleIdentity!=null)throw new Exception("Cleanup accepted a process older than the recorded launch.");
+            var processes=new NetworkProbe.Proc[]{new(2,1,"owned"),new(3,2,"reused-parent-impostor"),new(4,2,"owned-child"),new(5,2,"unreadable")};
+            var descendants=NetworkProbe.DescendantsOf(processes,1,id=>id switch {1=>100L,2=>200L,3=>50L,4=>300L,_=>null});
+            if(!descendants.Select(p=>p.Id).SequenceEqual(new[]{2,4}))throw new Exception("Cleanup process tree included reused or unverifiable ownership.");
+            results.Add("Cleanup rejects wrong executable, pre-existing PID and unverifiable/reused-parent descendants without terminating them.");
+            // A competing process must exit before touching the current worker's state.
+            var ownership = new BackgroundJobStore(Path.Combine(output,"ownership"));
+            using (ownership.TryAcquireWorkerLease() ?? throw new Exception("Fixture lease unavailable.")) {
+                using var competitor = Launch("--background-worker","--background-worker-root",ownership.RootDirectory);
+                try {
+                    await competitor.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(10));
+                    if (competitor.ExitCode!=0 || ownership.GetStatus().ProcessId!=0) throw new Exception("Competing worker changed the owner state.");
+                    results.Add("A second actual worker process exits without modifying state while another owner holds the worker lease.");
+                } finally { if(!competitor.HasExited) { competitor.Kill(entireProcessTree:true); await competitor.WaitForExitAsync(); } }
+            }
+            using (var held = ownership.TryAcquireRunLease() ?? throw new Exception("Fixture run lease unavailable.")) {
+                using var duplicate = new BackgroundJobStore(ownership.RootDirectory).TryAcquireRunLease();
+                if(duplicate!=null) throw new Exception("Two clients acquired the same run lease.");
+                results.Add("Separate queue clients cannot hold the same workflow run lease concurrently.");
             }
             // Inspect policy snapshots before any worker exists; no automatic fixture connects to a real VPN.
             var automatic = client.Enqueue(Fixture(), new() { RepeatCount = 3 }, "", null);
@@ -264,15 +288,17 @@ public static class BackgroundWorkerChecks
             ScheduleSoon(failing);
             await Until(() => client.GetJobs().Any(j => j.WorkflowId == failing.Id && j.Status == BackgroundJobStatus.Failed), 60000);
             var exhausted = client.GetJobs().Single(j => j.WorkflowId == failing.Id);
-            if (exhausted.AttemptCount != 4 || client.GetSchedule(failing.Id)!.Enabled)
-                throw new Exception("Scheduled failure did not exhaust exactly three retries before pausing.");
-            // A missing element is a website change: the studio reads this label to offer a repair at next sign-in.
-            if (!RepairPlanner.IsFlagged(exhausted.Message) || !RepairPlanner.IsFlagged(client.GetSchedule(failing.Id)!.PauseReason))
+            var afterFailure = client.GetSchedule(failing.Id)!;
+            if (exhausted.AttemptCount != 4 || !afterFailure.Enabled
+                || afterFailure.Slots.Single(s => s.Id == exhausted.ScheduledRunId).Status != ScheduledRunStatus.Failed)
+                throw new Exception("Scheduled failure must exhaust three retries, finish its slot, and leave future scheduled runs enabled.");
+            // A missing element remains a website-change failure on this job, not a permanent pause of the schedule.
+            if (!RepairPlanner.IsFlagged(exhausted.Message))
                 throw new Exception("A missing element was not reported as a website change: " + exhausted.Message);
             for (var attempt = 1; attempt <= 4; attempt++)
                 if (!File.Exists(Path.Combine(exhausted.ArtifactsDirectory, $"attempt-{attempt:D2}", "run-001", "steps.json")))
                     throw new Exception("A failed attempt lost its independent step evidence.");
-            results.Add("Scheduled browser failure restarts three times, preserves all four attempts, then pauses its schedule as a website change.");
+            results.Add("Scheduled browser failure retries three times, preserves all four attempts, fails its slot, and keeps future runs enabled.");
             var scheduledCancel = Fixture(60000);
             ScheduleSoon(scheduledCancel);
             await Until(() => client.GetJobs().Any(j => j.WorkflowId == scheduledCancel.Id && j.StepIndex >= 0));
@@ -367,7 +393,7 @@ public static class BackgroundWorkerChecks
             if (Selected("pause")) await PauseScenarioAsync(client, results);
             client.StopWorker(); await Until(() => client.GetStatus().Stopped);
             results.Add("Stop request terminates the worker cleanly.");
-            await File.WriteAllTextAsync(Path.Combine(output, "worker-checks.json"), JsonSerializer.Serialize(new { passed = results.Count, checks = results }, new JsonSerializerOptions { WriteIndented = true }));
+            await File.WriteAllTextAsync(Path.Combine(output, "worker-checks.json"), JsonSerializer.Serialize(new { passed = results.Count(r => !r.StartsWith("SKIPPED:")), skipped = results.Count(r => r.StartsWith("SKIPPED:")), checks = results }, new JsonSerializerOptions { WriteIndented = true }));
         }
         finally { client.StopWorker(); }
     }

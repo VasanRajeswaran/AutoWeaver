@@ -31,7 +31,7 @@ public sealed class NetworkConnectionsWindow : HostableWindow
         Title = "AutoWeaver · Network & Connections"; Width = 820; Height = 780; MinWidth = 600; WindowStartupLocation = WindowStartupLocation.CenterOwner;
         var body = new StackPanel { Margin = new Thickness(22, 18, 22, 18) };
         Content = new ScrollViewer { Content = body, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
-        body.Children.Add(UiTheme.PageTitle("Network connections"));
+        body.Children.Add(UiTheme.PageTitle("Network Connections"));
         body.Children.Add(new TextBlock
         {
             TextWrapping = TextWrapping.Wrap, Foreground = Muted, Margin = new Thickness(0, 4, 0, 8),
@@ -58,7 +58,7 @@ public sealed class NetworkConnectionsWindow : HostableWindow
         consent.SetResourceReference(ForegroundProperty, "Text");
         consent.Click += (_, _) => { _settings.DirectConsent = consent.IsChecked == true; Save(); };
         body.Children.Add(consent);
-        body.Children.Add(Label("This workflow"));
+        body.Children.Add(Label("This Workflow"));
         body.Children.Add(_workflowPanel);
         body.Children.Add(Label("Status"));
         body.Children.Add(new TextBlock { Text = "Studio connection now: " + currentRoute, TextWrapping = TextWrapping.Wrap });
@@ -130,7 +130,7 @@ public sealed class NetworkConnectionsWindow : HostableWindow
     private void Edit(NetworkProfile? existing)
     {
         var profile = existing ?? new NetworkProfile { Name = "New connection", Type = "http", Port = 8080 };
-        var dialog = new Window { Title = existing == null ? "Add connection" : "Edit connection", Width = 520, SizeToContent = SizeToContent.Height, Owner = DialogOwner, WindowStartupLocation = WindowStartupLocation.CenterOwner, ResizeMode = ResizeMode.NoResize };
+        var dialog = new Window { Title = existing == null ? "Add Connection" : "Edit Connection", Width = 520, SizeToContent = SizeToContent.Height, Owner = DialogOwner, WindowStartupLocation = WindowStartupLocation.CenterOwner, ResizeMode = ResizeMode.NoResize };
         dialog.SetResourceReference(StyleProperty, typeof(Window));
         var panel = new StackPanel { Margin = new Thickness(18) };
         var name = new TextBox { Text = profile.Name };

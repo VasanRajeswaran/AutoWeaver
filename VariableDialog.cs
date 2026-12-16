@@ -28,9 +28,9 @@ public sealed class VariableDialog : Window
     public VariableDialog(IEnumerable<string> names, bool resuming = false)
     {
         SetResourceReference(StyleProperty, typeof(Window));
-        Title = resuming ? "New runtime variables" : "Runtime variables"; Width = 420; SizeToContent = SizeToContent.Height; MaxHeight = 700; ResizeMode = ResizeMode.NoResize; WindowStartupLocation = WindowStartupLocation.CenterOwner;
+        Title = resuming ? "New Runtime Variables" : "Runtime Variables"; Width = 420; SizeToContent = SizeToContent.Height; MaxHeight = 700; ResizeMode = ResizeMode.NoResize; WindowStartupLocation = WindowStartupLocation.CenterOwner;
         var panel = new StackPanel { Margin = new Thickness(24) };
-        panel.Children.Add(UiTheme.PageTitle(resuming ? "Values for the new variables" : "Values for this run"));
+        panel.Children.Add(UiTheme.PageTitle(resuming ? "Values For The New Variables" : "Values for this run"));
         panel.Children.Add(UiTheme.Help(resuming
             ? "Steps edited while the run was paused use these variables. The values stay in memory for this run and are never saved in the workflow. Cancel keeps the run paused."
             : "These values stay in memory and are never saved in the workflow."));

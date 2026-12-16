@@ -1,0 +1,30 @@
+AutoWeaver 0.23.5: complete-page recipe recovery
+8 December 2026
+
+Root cause
+The adaptive index used editor/display page grouping. Mixed legacy actions and newly recorded actions can have different session URLs and incomplete page metadata. Display grouping consequently split one recorded page into fragments. A matching tail could become an adaptive entry point, omitting earlier actions on the same page.
+
+Changes
+Recovery now uses recorded navigation, document/page boundaries, origin transitions and legacy submission boundaries. An isolated modern step or changed query token does not by itself establish a new complete page. This does not reorder or rewrite saved steps or editor groups.
+Candidates must match their page's semantic anchors. For replacement page sequences, a read-only native validity scan additionally checks that unanswered required controls are represented by recorded actions. Off-screen controls, associated labels, radio groups and open shadow roots are included. The scan does not call checkValidity or dispatch invalid events. Custom JavaScript-only validators, cross-origin frames, closed shadow roots and canvas controls are not comprehensively covered by this native validity scan.
+Existing verified prefix actions are reconciled against fresh evidence. API responses remain retained; matching does not fetch replacement API values. Ambiguous or incomplete candidates remain refused.
+Explicit side recipes retain their exact-page-signature entry requirement and parent return behavior. They intentionally may be partial repairs; the replacement-page coverage rule does not demand that a side repair replace its parent's remaining work.
+Recovery logs show both the matched page step range and the actual continuation step.
+
+Memory work
+The matcher now memoizes pure text normalization with a strict 256-entry / 256-input-character bound. It does not cache DOM nodes, availability, values, or page evidence. Actual-browser equivalence checks include Unicode, long strings, changing labels, cache churn, replacement nodes and navigation.
+Thirty-round allocation sampling estimated approximately 44% less JavaScript allocation in the normalization experiment. This is allocated volume, including collected objects, not a 44% reduction in peak memory. Large-catalog peak memory remains under investigation.
+
+Completed checks
+Release: 59 coordinator checks, 64 actual-browser probe checks, 108 actual-browser playback checks, all passed.
+The preceding candidate also passed 240 step fault-matrix checks, 80 recipe-storage checks and 28 remote-scheduler checks. The final production difference from that candidate is the explicit side-recipe coverage exception; its coordinator and playback checks were rerun.
+Two isolated copied-source mutations were caught: restoring display grouping as the adaptive page index failed four boundary tests; removing required-control coverage failed the omission test. Production sources were not mutated.
+All browser scenarios used local fixtures. No live website submissions or Jobs deployment were performed.
+
+Endurance status
+The first 4,500-cycle attempt ended after about 35 minutes, around cycle 1,075. The 600-round memory attempt completed Studio but stopped during Background. Both were interrupted around the user's confirmed PC sign-out/restart/ChatGPT closure at 09:57. They are incomplete, not endurance passes.
+The memory test's profile cleanup exception obscured its original error. Diagnostic logging now retains the benchmark error and cleanup error separately, with bounded retries for transient profile-file locks. Production cleanup code was not changed by this diagnostic fix.
+A fresh 4,500-cycle lifecycle test and 600-round-per-engine memory test were started at approximately 15:19. Their completion and measurements are pending in artifacts/multihour-0235. No multi-hour success is claimed until those processes finish successfully.
+
+Completed follow-up - 8 December 2026
+The restarted lifecycle check passed all 14 cases: 4,500 cycles in 153.8 minutes, 9,424.922 seconds process wall time, balanced start/stop counts and no owned browser processes or leases left. The restarted dense-catalog memory check also passed 600 recovery/verification rounds per engine (Studio 8.55 minutes, Background 8.69 minutes). These results are in artifacts/multihour-0235; they supersede the pending status above. Whole-page inventory changes and subsequent measurements are documented separately for 0.23.6.

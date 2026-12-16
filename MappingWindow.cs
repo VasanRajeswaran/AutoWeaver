@@ -67,7 +67,7 @@ public sealed class MappingWindow : Window
         body.Children.Add(UiTheme.PageTitle("Information Mapping"));
         body.Children.Add(Muted("Point at the information on the page open in the Studio. AutoWeaver works out the selectors; you name and check the fields. The preview shows exactly what the Data Fetch step will capture."));
 
-        body.Children.Add(Section("1 · What to capture"));
+        body.Children.Add(Section("1 · What To Capture"));
         _mode.ItemsSource = new[] { "A list of items (cards, results, rows)", "Fields on this page (a detail page)", "A whole table", "An API response the page received" };
         _mode.SelectedIndex = 0;
         AutomationProperties.SetName(_mode, "What to capture");
@@ -99,7 +99,7 @@ public sealed class MappingWindow : Window
         fieldButtons.Children.Add(Button("Remove selected field", () => { if (_grid?.SelectedItem is FieldRow row) _fields.Remove(row); }));
         body.Children.Add(fieldButtons);
 
-        body.Children.Add(Section("3 · More pages"));
+        body.Children.Add(Section("3 · More Pages"));
         _paging.ItemsSource = new[] { "This page only", "Click Next and read each page", "Click Load more until nothing new loads", "Scroll to load more (infinite scroll)" };
         _paging.SelectedIndex = 0;
         var pagingRow = new WrapPanel();
@@ -161,7 +161,7 @@ public sealed class MappingWindow : Window
         _grid.Columns.Add(new DataGridCheckBoxColumn { Header = "Key", Binding = new Binding(nameof(FieldRow.Key)), Width = 45 });
         NameCells(_grid.Columns[^1], "Identifies the record (key)", nameof(FieldRow.Name));
         _grid.Columns.Add(new DataGridTextColumn { Header = "Example", Binding = new Binding(nameof(FieldRow.Sample)), IsReadOnly = true, Width = 160 });
-        _grid.Columns.Add(new DataGridTextColumn { Header = "Where (worked out for you)", Binding = new Binding(nameof(FieldRow.Selector)), Width = new DataGridLength(1, DataGridLengthUnitType.Star) });
+        _grid.Columns.Add(new DataGridTextColumn { Header = "Where (Worked Out For You)", Binding = new Binding(nameof(FieldRow.Selector)), Width = new DataGridLength(1, DataGridLengthUnitType.Star) });
         return _grid;
     }
 
@@ -465,7 +465,7 @@ public sealed class MappingWindow : Window
         var panel = new StackPanel { Margin = new Thickness(20) };
         panel.Children.Add(new TextBlock { Text = "Name this mapping to reuse it in other Data Fetch steps." });
         panel.Children.Add(box); panel.Children.Add(buttons);
-        var dialog = new Window { Owner = this, Title = "Save mapping", SizeToContent = SizeToContent.WidthAndHeight, ResizeMode = ResizeMode.NoResize, WindowStartupLocation = WindowStartupLocation.CenterOwner, Content = panel };
+        var dialog = new Window { Owner = this, Title = "Save Mapping", SizeToContent = SizeToContent.WidthAndHeight, ResizeMode = ResizeMode.NoResize, WindowStartupLocation = WindowStartupLocation.CenterOwner, Content = panel };
         dialog.SetResourceReference(StyleProperty, typeof(Window));
         ok.Click += (_, _) => dialog.DialogResult = true;
         dialog.Loaded += (_, _) => box.Focus();

@@ -114,14 +114,23 @@ public partial class MainWindow : Window
         // Job reports, the schedule and alerts go out only through this window's tunnel while it is running and
         // verified (a run or the browsing VPN); otherwise they wait. See ReportRoute.
         ReportRoute.Use(_engine.Vpn, _engine.Proxy);
-        // Engine updates when due (every 24 h), a minute after start-up; the Server Worker does the same while it runs.
-        if (!RunSelfTestOnLoad && !UiPreviewMode)
-            _ = Task.Delay(TimeSpan.FromMinutes(1)).ContinueWith(_ =>
+        // Newer engines, only when Preferences asks for it (off by default): a minute after start-up; the Server Worker does the same.
+        Loaded += async (_, _) =>
+        {
+            if (RunSelfTestOnLoad || UiPreviewMode || TestIsolation.Active) return;
+            var lifetime = _windowLifetime.Token;
+            try
             {
-                // Say what is happening (0.20.1): a found update is tested out of sight before it is used.
-                if (EngineMaintenance.StartUpdateIfDue(_schedules.ToList()))
-                    Dispatcher.BeginInvoke(() => Log("Browser engines: checking for updates in the background. A new engine is tested out of sight before AutoWeaver uses it (up to about 30 minutes); you can keep working. Details: Preferences › System › Browser & engine updates."));
-            }, TaskScheduler.Default);
+                await Task.Delay(TimeSpan.FromMinutes(1), lifetime);
+                if (_closing || _shutdownWaiting) return;
+                // Snapshot the decision on the dispatcher. Slots can change on every scheduler tick.
+                var dueSoon = EngineMaintenance.RunDueSoon(_schedules);
+                if (await Task.Run(() => EngineMaintenance.StartUpdateIfDue(dueSoon, lifetime), lifetime)
+                    && !lifetime.IsCancellationRequested)
+                    Log("Checking for browser updates in the background. You can keep working while the new engine is tested.");
+            }
+            catch (OperationCanceledException) when (lifetime.IsCancellationRequested) { }
+        };
         var networkTimer = new System.Windows.Threading.DispatcherTimer { Interval = NetworkPollingPolicy.StatusRefreshInterval };   // 0.20.4: was 3 s; it only ages the "verified" label
         networkTimer.Tick += (_, _) => UpdateNetworkStatus();
         Loaded += (_, _) => networkTimer.Start();
@@ -226,7 +235,7 @@ public partial class MainWindow : Window
             _ready = true;
             WatchApprovals();
             Log(_engine.IsStarted ? "Browser ready. Record a flow or inspect an element to add a step." : "Studio ready. The browser starts when you open a page, record, inspect or run a workflow.");
-            if (!RunSelfTestOnLoad) { StartScheduling(); StartPublicIpMonitor(); StartEngineUpdateChecks(); StartSignInMonitor(); }
+            if (!RunSelfTestOnLoad) { StartScheduling(); StartPublicIpMonitor(); StartEngineUpdateChecks(); StartSignInMonitor(); StartBrowserInstallOffer(); }
             // "Randomize VPN for privacy": connect the browser through a freshly rotated VPN identity, as a run would.
             if (!RunSelfTestOnLoad && _browserSettings.RandomizeVpnOnStart) _ = Dispatcher.BeginInvoke(async () => await TurnOnBrowsingVpnAsync(rotate: false), System.Windows.Threading.DispatcherPriority.ApplicationIdle);
             if (RunSelfTestOnLoad && !UiPreviewMode) await RunSelfTestAsync();
@@ -254,17 +263,19 @@ public partial class MainWindow : Window
 
     private void SetWorkflow(Workflow workflow)
     {
+        if (workflow.IsLocked && workflow.FilePath is { } lockedPath)
+        {
+            var unlocked=WorkflowAccess.Open(this,lockedPath,true);
+            if (unlocked==null) { SyncLibrarySelection(); return; }
+            workflow=unlocked;
+        }
         if (!ReferenceEquals(_workflow, workflow)) PersistViewState();   // the workflow being left keeps its folding and selection
+        DetachWorkflowObservers();
         _workflow = workflow;
         DataContext = workflow;
         NaturalScrollMenuItem.IsChecked = workflow.NaturalScrolling;
         StepsList.SelectedIndex = workflow.Steps.Count > 0 ? 0 : -1;
-        workflow.PropertyChanged += (_, args) => { if (args.PropertyName != nameof(Workflow.LastRunText)) _dirty = true; };   // run history is not an edit
-        workflow.Steps.CollectionChanged += (_, _) => { _dirty = true; UpdateCounts(); };
-        foreach (var step in workflow.Steps) Observe(step);
-        workflow.Steps.CollectionChanged += (_, args) => { if (args.NewItems != null) foreach (WorkflowStep step in args.NewItems) Observe(step); RefreshNests(); RefreshGroups(); };
-        ObserveNests(workflow);
-        ObserveGroups(workflow);
+        AttachWorkflowObservers(workflow);
         RefreshNests();
         StepGrouping.Layout(workflow);
         _dirty = false;
@@ -272,19 +283,27 @@ public partial class MainWindow : Window
         SyncLibrarySelection();
         RememberOpenWorkflow(workflow);
         RestoreEditorState(workflow);
+        RefreshRecipePicker();
     }
 
-    private void Observe(WorkflowStep step) => step.PropertyChanged += (_, args) =>
+    private void Observe(WorkflowStep step)
     {
+        if (_observedSteps.Add(step)) step.PropertyChanged += ObservedStepChanged;
+    }
+
+    private void ObservedStepChanged(object? sender, PropertyChangedEventArgs args)
+    {
+        if (sender is not WorkflowStep step || _closing) return;
         // Display-only properties (status, nest caption, group header and folding) never make the workflow unsaved.
         if (args.PropertyName is not (nameof(WorkflowStep.Status) or nameof(WorkflowStep.NestCaption) or nameof(WorkflowStep.GroupColor) or nameof(WorkflowStep.GroupTint) or nameof(WorkflowStep.GroupHeaderTop) or nameof(WorkflowStep.GroupHeaderBottom) or nameof(WorkflowStep.GroupHeader)
             or nameof(WorkflowStep.HasGroupHeader) or nameof(WorkflowStep.GroupHidden) or nameof(WorkflowStep.GroupHeaderOnly) or nameof(WorkflowStep.GroupCollapsed)
-            or nameof(WorkflowStep.LogicSummary) or nameof(WorkflowStep.Summary))) _dirty = true;   // 0.20.6: summaries are display-only too (an edit advances the live-edit version)
+            or nameof(WorkflowStep.NestHeader) or nameof(WorkflowStep.NestHidden) or nameof(WorkflowStep.NestHeaderOnly) or nameof(WorkflowStep.NestCollapsed)
+            or nameof(WorkflowStep.LogicSummary) or nameof(WorkflowStep.Summary))) _dirty = true;   // Display updates must not trigger a live-edit sync.
         if (args.PropertyName is nameof(WorkflowStep.NestId) or nameof(WorkflowStep.Enabled)) RefreshNests();
         if (args.PropertyName is nameof(WorkflowStep.GroupId)) RefreshGroups();
         if (args.PropertyName is nameof(WorkflowStep.Status)) OnStepStatusChanged(step);   // the running step's draft (MainWindow.LiveEdits.cs)
         if (ReferenceEquals(step, Selected) && args.PropertyName is nameof(WorkflowStep.Kind) or nameof(WorkflowStep.ApiEndpoint)) UpdateHelp();
-    };
+    }
     private WorkflowStep? Selected => StepsList.SelectedItem as WorkflowStep;
     private bool Editable => _ready && !_running && !_engine.IsRecording;
 
@@ -307,7 +326,7 @@ public partial class MainWindow : Window
         var settingsOpen = Editable && !_inspecting && !_debugSession;
         RecordButton.IsEnabled = RecordMenuItem.IsEnabled = _ready && !_running;
         AppendButton.IsEnabled = AppendMenuItem.IsEnabled = Editable && _workflow.Steps.Count > 0;
-        RecordLabel.Text = recording ? "Finish recording" : "Record";
+        RecordLabel.Text = recording ? "Finish Recording" : "Record";
         RecordMenuItem.Header = recording ? "_Finish Recording" : "_Record New Workflow";
         // Record a Step Here (Alt) works whenever a Studio run goes: running, it records once the current step finishes.
         var recordHere = _ready && _running && _engine.IsRunning;
@@ -318,9 +337,9 @@ public partial class MainWindow : Window
             RecordButton.IsEnabled = true;
             RecordLabel.Text = _engine.RepairPhase switch
             {
-                RepairPhase.AwaitingAcknowledgement => "Fix it now",
-                RepairPhase.Recording or RepairPhase.Countdown => "Resume now",
-                _ => _engine.IsInserting ? "Finish recording" : Execution.InsertionRequested ? "Recording next" : "Record here"
+                RepairPhase.AwaitingAcknowledgement => "Fix It Now",
+                RepairPhase.Recording or RepairPhase.Countdown => "Resume Now",
+                _ => _engine.IsInserting ? "Finish Recording" : Execution.InsertionRequested ? "Recording Next" : "Record Here"
             };
         }
         InspectButton.IsEnabled = InspectMenuItem.IsEnabled = Editable;
@@ -329,14 +348,14 @@ public partial class MainWindow : Window
         RunButton.IsEnabled = RunMenuItem.IsEnabled = Editable;
         RunDebugButton.IsEnabled = Editable;
         ReviewDebugButton.IsEnabled = _debugTrace?.Frames.Count > 0 && _debugWorkflowId == _workflow.Id && (!_running || PausedEditing) && !recording;
-        if (_debugSession && !_running) RecordLabel.Text = recording ? "Finish recording" : "Record here";
+        if (_debugSession && !_running) RecordLabel.Text = recording ? "Finish Recording" : "Record Here";
         PauseButton.IsEnabled = PauseMenuItem.IsEnabled = _running;   // one command in every state (it finishes a recording too)
         StopButton.IsEnabled = StopMenuItem.IsEnabled = _running || recording || _debugSession;
         AddButton.IsEnabled = AddStepMenu.IsEnabled = StepsEditable;
         EditorPanel.IsEnabled = StepsEditable;
         UpdateLiveEditControls();   // the step list stays usable during a run: select and delete steps (MainWindow.LiveEdits.cs)
         LibraryList.IsEnabled = OpenMenuItem.IsEnabled = !_running && !recording;
-        DeleteWorkflowButton.IsEnabled = DeleteWorkflowMenuItem.IsEnabled = Editable;
+        DeleteWorkflowButton.IsEnabled = DeleteWorkflowMenuItem.IsEnabled = !_closing;
         AddressBox.IsEnabled = !_running;
         GoButton.IsEnabled = !_running;
         if (!_running) StatusText.Text = "";
@@ -346,6 +365,7 @@ public partial class MainWindow : Window
         ActiveUserAgentStatus.ToolTip = activeUa;
         LocalPageButton.IsEnabled = !_running && !recording;
         WorkflowName.IsEnabled = !_running;
+        RecipeList.IsEnabled = !_running && !recording && !_debugSession && !_closing && RecipeList.Items.Count > 1;
         if (!_running) { ShowState(recording ? "●  Recording" : _debugSession ? "◉  Debug session open" : _inspecting ? "⌖  Inspecting" : "●  Ready"); ShowPaused(false); }
         SyncStudioTools(recording);
     }
@@ -430,8 +450,13 @@ public partial class MainWindow : Window
     // The run log is buffered and only rendered while its tab is visible. Appending to a large wrapped
     // TextBox and scrolling it on every engine message was the most expensive UI work during replay.
     private const int LogLimit = 60000, LogKeep = 40000;
-    private readonly System.Text.StringBuilder _pendingLog = new();
-    private int _logLength;
+    private readonly Queue<string> _pendingLog = new();
+    private int _pendingCharacters;
+    // Bound the rendered document separately from the pending queue. Even an open
+    // log receiving one very long record at a time must eventually discard old text.
+    private const int RenderedLogLimit = 256_000;
+    private readonly Queue<int> _renderedLengths = new();
+    private int _renderedCharacters;
     private bool _logFlushQueued;
 
     private void Log(string text)
@@ -439,8 +464,17 @@ public partial class MainWindow : Window
         // Queue rather than block: a background thread must never wait for the UI thread to write a log line.
         if (!Dispatcher.CheckAccess()) { if (!Dispatcher.HasShutdownStarted) Dispatcher.BeginInvoke(() => Log(text)); return; }
         _engine?.CaptureRunLog(text); // A reported run sends its Run log lines to AW Jobs.
-        _pendingLog.Append(DateTime.Now.ToString("HH:mm:ss", CultureInfo.InvariantCulture)).Append("  ").Append(text).Append('\n');
-        if (_pendingLog.Length > LogLimit) _pendingLog.Remove(0, _pendingLog.Length - LogKeep);
+        var message = DateTime.Now.ToString("HH:mm:ss", CultureInfo.InvariantCulture) + "  " + text;
+        if (message.Length >= LogLimit) message = message[^LogKeep..];
+        foreach (var line in message.Split('\n',StringSplitOptions.RemoveEmptyEntries))
+        {
+            _pendingLog.Enqueue(line);
+            _pendingCharacters += line.Length+1;
+            while (_pendingLog.Count > LogMaxLines) _pendingCharacters -= _pendingLog.Dequeue().Length+1;
+            if (_pendingCharacters > LogLimit)
+                while (_pendingCharacters > LogKeep && _pendingLog.Count > 1)
+                    _pendingCharacters -= _pendingLog.Dequeue().Length+1;
+        }
         // Detailed messages belong in the run log, not the compact status bar.
         QueueLogFlush();
     }
@@ -449,13 +483,12 @@ public partial class MainWindow : Window
 
     private void QueueLogFlush()
     {
-        if (_logFlushQueued || _pendingLog.Length == 0 || !LogVisible) return;
+        if (_logFlushQueued || _pendingLog.Count == 0 || !LogVisible) return;
         _logFlushQueued = true;
         Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Background, new Action(FlushLog));
     }
 
     private const int LogMaxLines = 1500, LogSlice = 50;
-    private int _logLines;
     private static readonly Dictionary<LogTokenKind, System.Windows.Media.Brush> LogColors = new()
     {
         // The editor palette (dark theme): comments, keywords, strings, numbers, variables, types, control words.
@@ -474,33 +507,40 @@ public partial class MainWindow : Window
     private void FlushLog()
     {
         _logFlushQueued = false;
-        if (_closing || _pendingLog.Length == 0 || !LogVisible) return;
-        var lines = _pendingLog.ToString().Split('\n', StringSplitOptions.RemoveEmptyEntries);
-        _pendingLog.Clear();
-        // A burst is shown in slices of 50 lines, one per dispatcher pass, so the window keeps responding (0.13 built up
-        // to 1,500 highlighted paragraphs in one go: a 0.7 s freeze). Only the newest lines are kept either way.
-        if (lines.Length > LogMaxLines) lines = lines[^LogMaxLines..];
-        if (lines.Length > LogSlice)
-        {
-            foreach (var later in lines[LogSlice..]) _pendingLog.Append(later).Append('\n');
-            lines = lines[..LogSlice];
-            QueueLogFlush();
-        }
+        if (_closing || _pendingLog.Count == 0 || !LogVisible) return;
+        // Drain only this slice. Re-splitting the entire backlog on each dispatcher turn
+        // caused quadratic work and made a burst of messages stall the open log tab.
         var blocks = LogBox.Document.Blocks;
-        foreach (var line in lines)
+        var batchStart=System.Diagnostics.Stopwatch.GetTimestamp();
+        using (LogBox.DeclareChangeBlock())
         {
-            var paragraph = new System.Windows.Documents.Paragraph { Margin = new Thickness(0) };
-            foreach (var (text, kind) in LogHighlighter.Split(line))
+            for (int i=0; i<LogSlice && _pendingLog.TryDequeue(out var line); i++)
             {
-                var run = new System.Windows.Documents.Run(text);
-                if (LogColors.TryGetValue(kind, out var brush)) run.Foreground = brush;
-                paragraph.Inlines.Add(run);
+                _pendingCharacters -= line.Length+1;
+                var paragraph = new System.Windows.Documents.Paragraph { Margin = new Thickness(0) };
+                // One long machine-generated line can contain thousands of tokens.
+                // Preserve its full text without creating a WPF Run per token.
+                if (line.Length > 2048) paragraph.Inlines.Add(new System.Windows.Documents.Run(line));
+                else foreach (var (text, kind) in LogHighlighter.Split(line))
+                {
+                    var run = new System.Windows.Documents.Run(text);
+                    if (LogColors.TryGetValue(kind, out var brush)) run.Foreground = brush;
+                    paragraph.Inlines.Add(run);
+                }
+                blocks.Add(paragraph);
+                _renderedLengths.Enqueue(line.Length+1);
+                _renderedCharacters+=line.Length+1;
+                // Long highlighted records can cost much more than short messages.
+                if (System.Diagnostics.Stopwatch.GetElapsedTime(batchStart).TotalMilliseconds >= 12) break;
             }
-            blocks.Add(paragraph);
-            _logLines++;
+            while ((_renderedLengths.Count > LogMaxLines || _renderedCharacters > RenderedLogLimit)
+                && blocks.FirstBlock is { } oldest && _renderedLengths.TryDequeue(out var size))
+            {
+                blocks.Remove(oldest);
+                _renderedCharacters-=size;
+            }
         }
-        while (_logLines > LogMaxLines && blocks.FirstBlock != null) { blocks.Remove(blocks.FirstBlock); _logLines--; }
-        _logLength = _logLines;
+        if (_pendingLog.Count != 0) { QueueLogFlush(); return; }
         LogBox.ScrollToEnd();
     }
     private async Task Guard(Func<Task> action)
@@ -528,6 +568,11 @@ public partial class MainWindow : Window
         if (!Editable) return;
         using var lease = await StudioLeaseAsync("recording");   // recording itself keeps the session afterwards
         var currentUrl = _engine.CurrentUrl;
+        if (!append && _workflow.RecipeEdit != null && _workflow.Steps.Count > 0)
+        {
+            append = true;
+            Log("Appending to the selected recipe. Use Workflow Manager to create a separate recipe.");
+        }
         if (!append && _workflow.Steps.Count > 0)
         {
             CaptureEditorState(); _store.Save(_workflow); RefreshLibrary();
@@ -710,11 +755,13 @@ public partial class MainWindow : Window
     }
     private void DeleteStep_Click(object sender, RoutedEventArgs e)
     {
-        // During a run any step but the one executing now can be deleted, at once (MainWindow.LiveEdits.cs).
-        if (_running && Selected != null) { DeleteStepsDuringRun(SelectedSteps()); return; }
-        if (!StepsEditable || Selected == null) return;
-        if (LiveEditGrouping.RemoveSteps(_workflow, SelectedSteps()) is { } kept) Log("Groups: " + kept);   // the grouping service's transaction
-        PruneNests(); RefreshNests(); RefreshGroups();
+        if (!StepsEditable) return;
+        var chosen = !string.IsNullOrEmpty(_contextGroupId)
+            ? _workflow.Steps.Where(s => s.GroupId == _contextGroupId).ToList() : SelectedSteps();
+        if (chosen.Count == 0) return;
+        if (_running && _engine.IsRunning) { DeleteStepsDuringRun(chosen); return; }
+        RemoveFromEditor(chosen);
+
     }
 
     private async void Run_Click(object sender, RoutedEventArgs e) => await RunAsync(_workflow.Steps.ToList());
@@ -743,6 +790,17 @@ public partial class MainWindow : Window
         await Guard(async () =>
         {
             Keyboard.ClearFocus();
+            if (_workflow.FilePath is { } protectedPath && WorkflowKeys.IsEncrypted(protectedPath) && WorkflowAccess.Open(this,protectedPath,true)==null) return;
+            if (!reuseDebugSession && steps.Count == _workflow.Steps.Count && _workflow.FilePath is { } recipePath
+                && Path.GetExtension(recipePath).Equals(".awflow", StringComparison.OrdinalIgnoreCase)
+                && WorkflowDatabase.RecipeCatalogFor(recipePath) is { } recipeCatalog)
+            {
+                if (_dirty) _store.Save(_workflow);
+                recipeCatalog = WorkflowDatabase.RecipeCatalogFor(recipePath)!;
+                SetWorkflow(WorkflowDatabase.OpenRecipeEditor(recipePath, recipeCatalog.DefaultRecipe));
+                _dirty = false; steps = _workflow.Steps.ToList();
+            }
+            if (_workflow.FilePath != null && !File.Exists(_workflow.FilePath)) throw new IOException("The workflow file was deleted or moved. Open an existing workflow before running.");
             if (steps.Count(s => s.Enabled) == 0) { Log("Add or enable at least one step to run."); return; }
             // The run holds the browser from start to end, pauses included (a paused run keeps its page).
             using var lease = await StudioLeaseAsync(debug ? "debug run" : "workflow run");
@@ -794,9 +852,12 @@ public partial class MainWindow : Window
             {
                 foreach (var step in _workflow.Steps) step.Status = "";
                 var run = new Workflow { Id = _workflow.Id, Name = _workflow.Name, StartUrl = _workflow.StartUrl, Nests = _workflow.Nests.ToList(), Groups = _workflow.Groups.ToList(), NaturalScrolling = _workflow.NaturalScrolling, AdaptedViewport = _workflow.AdaptedViewport, ConsolePolicy = _workflow.ConsolePolicy, Steps = new ObservableCollection<WorkflowStep>(steps) };
+                run.FilePath = _workflow.FilePath;
+                options.UseRecipeDefault = !reuseDebugSession && steps.Count == _workflow.Steps.Count;
                 _editingRun = run;
                 _runExcludedIds = _workflow.Steps.Where(s => !steps.Contains(s)).Select(s => s.Id).ToHashSet();
                 _engine.LiveEdits = new StudioLiveEdits(this, run);   // edits made during the run reach it at step boundaries
+                _engine.RecipeChanged += OnRecipeChanged;
                 Log($"Running {steps.Count(s => s.Enabled)} steps, {repeats} repetition(s).");
                 await ReplayWithVpnRecoveryAsync(run, options, async (iteration, token, arm) =>
                 {
@@ -815,7 +876,7 @@ public partial class MainWindow : Window
             finally
             {
                 RecordLastRun(runStarted, runScope, repeats, succeeded, _runCancellation.IsCancellationRequested || runFailure is OperationCanceledException, runFailure);
-                _debugSession = debug && !_runCancellation.IsCancellationRequested && !_runConnectionLost;
+                _debugSession = debug && !_runCancellation.IsCancellationRequested && runFailure is not OperationCanceledException && !_runConnectionLost;
                 if (!_debugSession) await EndRunConnectionAsync(succeeded);
                 else
                 {
@@ -823,6 +884,7 @@ public partial class MainWindow : Window
                     Log("Debug session stays open. Record here to add actions, Run from this step to continue live, or Review to replay captures offline. Stop releases the VPN session.");
                 }
                 _engine.LiveEdits = null;
+                _engine.RecipeChanged -= OnRecipeChanged;
                 _editingRun = null;
                 _running = false; _runCancellation.Dispose(); _runCancellation = null; options.Variables.Clear();
                 ApplyRunningDraftIfDone();   // an edit of the last running step is kept
@@ -892,10 +954,12 @@ public partial class MainWindow : Window
 
     private bool SaveBeforeSwitch()
     {
+        if (_closing || _shutdownWaiting) return false;
         if (_debugSession) { Log("Stop the open debug session before switching workflows. You can still save or edit this workflow."); return false; }
         if (_running || _engine.IsRecording) { Log("Finish recording or stop the run before switching workflows."); return false; }
-        if (!_dirty || _workflow.Steps.Count == 0) return true; // A blank workflow has nothing to keep.
-        try { CaptureEditorState(); _store.Save(_workflow); Log("Saved current workflow."); RefreshLibrary(); return true; }
+        try { CommitEditorInputs(); } catch (Exception ex) { Log("Cannot switch: " + ex.Message); return false; }
+        if (!_dirty || (_workflow.Steps.Count == 0 && _workflow.FilePath == null)) return true; // A blank workflow has nothing to keep.
+        try { CaptureEditorState(); _store.Save(_workflow); _dirty = false; Log("Saved current workflow."); RefreshLibrary(); return true; }
         catch (Exception ex) { Log("Could not save current workflow: " + ex.Message); return false; }
     }
 
@@ -903,42 +967,29 @@ public partial class MainWindow : Window
     private void New_Click(object sender, RoutedEventArgs e)
     {
         if (!SaveBeforeSwitch()) return;
-        if (_workflow.Steps.Count == 0) { Log("Press Record to start a new workflow."); return; }
+        if (_workflow.Steps.Count == 0 && _workflow.FilePath == null) { Log("Press Record to start a new workflow."); return; }
         SetWorkflow(BlankWorkflow());
         Log("Press Record to start a new workflow. It is created when its first step is recorded.");
     }
     private void Save_Click(object sender, RoutedEventArgs e)
     {
-        if (_workflow.Steps.Count == 0) { Log("Nothing to save yet: record or add a step first."); return; }
-        try { Keyboard.ClearFocus(); CaptureEditorState(); _store.Save(_workflow); _dirty = false; RefreshLibrary(); Log("Workflow saved locally."); }
+        if (_workflow.Steps.Count == 0 && _workflow.FilePath == null) { Log("Nothing to save yet: record or add a step first."); return; }
+        if (string.IsNullOrEmpty(_workflow.FilePath)) { SaveAsWorkflow_Click(sender, e); return; }
+        try { CommitEditorInputs(); CaptureEditorState(); _store.Save(_workflow); _dirty = false; RefreshLibrary(); Log("Saved workflow: " + _workflow.FilePath); }
         catch (Exception ex) { _ = WhatsAppAlerts.NotifyAsync("Cannot save workflow", ex, Log); UiDialog.Show(this, ex.Message, "Cannot save workflow"); }
     }
     private void RefreshLibrary()
     {
         if (_closing) return;
+        RefreshRecipePicker();
         var first = !_libraryLoaded; _libraryLoaded = true;
-        var removed = 0;
-        if (first)
-        {
-            // Empty "Untitled workflow" files left by earlier versions are removed once per session.
-            try
-            {
-                // The schedule list may not be loaded yet this early: read the saved schedules too.
-                var scheduled = _schedules.Concat(_scheduleStore.Load()).Select(schedule => schedule.WorkflowId).ToHashSet(StringComparer.OrdinalIgnoreCase);
-                removed = _store.DeleteEmptyUntitled(scheduled.Contains);
-            }
-            catch (Exception ex) { Log("Empty workflows could not be cleaned up: " + ex.Message); }
-            var warnings = _store.Warnings.ToList();
-            foreach (var warning in warnings) Log(warning);
-        }
         _switching = true;
         try { _library.Clear(); _unsavedEntry = null; foreach (var flow in _store.LoadAll()) _library.Add(flow); }
         finally { _switching = false; }
         foreach (var warning in _store.Warnings) Log(warning);
-        if (removed > 0) Log($"Removed {removed} empty untitled workflow{(removed == 1 ? "" : "s")}.");
         // On start, reopen the workflow that was open last time (else the most recently saved one), never an empty
         // "Untitled workflow". The empty editor has no steps, so there is nothing to lose by replacing it.
-        if (first && _workflow.Steps.Count == 0 && !_running && !_engine.IsRecording && _library.Count > 0)
+        if (first && _workflow.Steps.Count == 0 && _workflow.FilePath == null && !_running && !_engine.IsRecording && _library.Count > 0)
         {
             var last = LastOpenWorkflowId();
             SetWorkflow(_library.FirstOrDefault(flow => flow.Id == last) ?? _library[0]);
@@ -998,13 +1049,44 @@ public partial class MainWindow : Window
     private void Import_Click(object sender, RoutedEventArgs e)
     {
         if (!SaveBeforeSwitch()) return;
-        var dialog = new OpenFileDialog { Filter = "AutoWeaver workflow (*.json)|*.json" };
+        var dialog = new OpenFileDialog { Filter = "AutoWeaver workflow (*.awflow;*.json)|*.awflow;*.json" };
         if (dialog.ShowDialog(this) != true) return;
-        try { SetWorkflow(_store.Import(dialog.FileName)); WarnUnadaptedViewport(); RefreshLibrary(); Log("Workflow imported. Review its steps before running."); }
+        try { if (WorkflowAccess.Open(this,dialog.FileName,true)==null)return; SetWorkflow(_store.Open(dialog.FileName)); WarnUnadaptedViewport(); RefreshLibrary(); Log("Opened workflow: " + dialog.FileName + (_workflow.FilePath == null ? ". Save Workflow As creates the new .awflow file; the JSON original is preserved." : ". Save updates this file.")); }
         catch (Exception ex) { _ = WhatsAppAlerts.NotifyAsync("Cannot import workflow", ex, Log); UiDialog.Show(this, ex.Message, "Cannot import workflow"); }
     }
+    private void RecoverWorkflow_Click(object sender, RoutedEventArgs e)
+    {
+        if (!SaveBeforeSwitch()) return;
+        var source = new OpenFileDialog { Title = "Select The Workflow To Recover", Filter = "AutoWeaver workflow (*.awflow)|*.awflow" };
+        if (source.ShowDialog(this) != true) return;
+        try
+        {
+            var recovered = WorkflowAccess.Recover(this,source.FileName);if(recovered==null)return;
+            var target = new SaveFileDialog { Title = "Save Recovered Workflow", Filter = "AutoWeaver workflow (*.awflow)|*.awflow", DefaultExt = ".awflow", AddExtension = true,
+                FileName = Path.GetFileNameWithoutExtension(source.FileName) + "-Recovered.awflow" };
+            if (target.ShowDialog(this) != true) return;
+            if (string.Equals(Path.GetFullPath(source.FileName), Path.GetFullPath(target.FileName), StringComparison.OrdinalIgnoreCase))
+                throw new IOException("Choose a separate recovery filename so the original remains untouched.");
+            recovered.Id = Guid.NewGuid().ToString("N");
+            _store.SaveAs(recovered, target.FileName); SetWorkflow(recovered); RefreshLibrary();
+            Log("Recovered an earlier saved revision into " + target.FileName + ". Review it before running.");
+        }
+        catch (Exception ex) { UiDialog.Show(this, ex.Message, "Cannot recover workflow"); }
+    }
+
+    private void SaveAsWorkflow_Click(object sender, RoutedEventArgs e)
+    {
+        if (_workflow.Steps.Count == 0) { Log("Record or add a step before saving."); return; }
+        var dialog = new SaveFileDialog { Filter = "AutoWeaver workflow (*.awflow)|*.awflow", DefaultExt = ".awflow", AddExtension = true,
+            FileName = string.Concat(_workflow.Name.Select(c => Path.GetInvalidFileNameChars().Contains(c) ? '_' : c)) };
+        if (dialog.ShowDialog(this) != true) return;
+        try { CommitEditorInputs(); CaptureEditorState(); _store.SaveAs(_workflow, dialog.FileName); _dirty = false; RefreshLibrary(); Log("Saved workflow: " + dialog.FileName); }
+        catch (Exception ex) { UiDialog.Show(this, ex.Message, "Cannot save workflow"); }
+    }
+
     private void Export_Click(object sender, RoutedEventArgs e)
     {
+        if(_workflow.EncryptionIdentity!=null){UiDialog.Show(this,"Use Workflow Manager to export an encrypted .awflow version. Plain-text script and JSON exports are disabled for encrypted workflows.","Encrypted Workflow");return;}
         var dialog = new SaveFileDialog { Filter = "AutoWeaver workflow (*.json)|*.json|Playwright script (*.mjs)|*.mjs", FileName = string.Concat(_workflow.Name.Select(c => Path.GetInvalidFileNameChars().Contains(c) ? '_' : c)), AddExtension = true };
         if (dialog.ShowDialog(this) != true) return;
         try
@@ -1015,18 +1097,45 @@ public partial class MainWindow : Window
         }
         catch (Exception ex) { _ = WhatsAppAlerts.NotifyAsync("Cannot export workflow", ex, Log); UiDialog.Show(this, ex.Message, "Cannot export workflow"); }
     }
-    private void DeleteWorkflow_Click(object sender, RoutedEventArgs e)
+    private async void DeleteWorkflow_Click(object sender, RoutedEventArgs e)
     {
-        if (!Editable) return;
-        var doomed = _workflow;
-        var name = string.IsNullOrWhiteSpace(doomed.Name) ? "this workflow" : $"‘{doomed.Name}’";
-        if (UiDialog.Show(this, $"Delete the saved workflow {name}?", "Delete workflow", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes) return;
-        try { DeleteCurrentWorkflow(); }
-        catch (Exception ex)
+        if (_closing) return;
+        var listed = _store.LoadAll().ToList();
+        var dialog = new DeleteWorkflowsWindow(_workflow.Name, _workflow.FilePath, listed.Count) { Owner = this };
+        if (dialog.ShowDialog() != true) return;
+        var doomed = dialog.DeleteAll ? listed : new List<Workflow> { _workflow };
+        if (dialog.DeleteAll && UiDialog.Show(this, $"Permanently delete all {doomed.Count} workflow files listed in the library and their schedules?", "Delete all workflows", MessageBoxButton.YesNo) != MessageBoxResult.Yes) return;
+        try
         {
-            Log("Could not delete the workflow: " + ex.Message);
-            UiDialog.Show(this, ex.Message, "Cannot delete workflow", MessageBoxButton.OK, MessageBoxImage.Warning);
+            if (_engine.IsRecording) await _engine.StopRecordingAsync();
+            _runCancellation?.Cancel(); _engine.Stop();
+            var until = DateTime.UtcNow.AddSeconds(15);
+            while (_running && DateTime.UtcNow < until) await Task.Delay(50);
+            if (_running) throw new IOException("Playback has not stopped yet. No workflow files were deleted. Try again after it stops.");
+            // Unlock before removing any files so cancelling a password prompt cannot leave a partial batch.
+            for (var index = 0; index < doomed.Count; index++)
+            {
+                var entry = doomed[index];
+                if (entry.FilePath is not { } path || !WorkflowKeys.IsEncrypted(path)) continue;
+                var unlocked = WorkflowAccess.Open(this, path);
+                if (unlocked == null) return;
+                if (unlocked.Id != entry.Id) throw new IOException("The encrypted workflow was replaced. Reopen it before deleting it.");
+                if (entry.IsLocked) doomed[index] = unlocked;
+            }
+            foreach (var workflow in doomed)
+            {
+                _store.Delete(workflow);
+                if (workflow.Id == _workflow.Id && string.Equals(workflow.FilePath, _workflow.FilePath, StringComparison.OrdinalIgnoreCase))
+                {
+                    _debugSession = false; _recordInsertIndex = null; _dirty = false;
+                    SetWorkflow(BlankWorkflow());
+                }
+                DeleteSchedule(workflow.Id);
+            }
+            RefreshLibrary(); UpdateControls();
+            Log($"Deleted {doomed.Count} workflow file(s) and their schedules.");
         }
+        catch (Exception ex) { RefreshLibrary(); UiDialog.Show(this, ex.Message, "Cannot delete workflows"); }
     }
 
     /// <summary>Deletes the open workflow and its schedule, confirms the file is gone, and leaves the editor empty. Throws on failure.</summary>
@@ -1104,7 +1213,18 @@ public partial class MainWindow : Window
         var dialog = new SaveFileDialog { Filter = "PNG screenshot (*.png)|*.png", FileName = $"AutoWeaver-{DateTime.Now:yyyyMMdd-HHmmss}.png" };
         if (dialog.ShowDialog(this) == true) { await _engine.CaptureScreenshotAsync(dialog.FileName); Log("Screenshot saved: " + dialog.FileName); }
     });
-    private void ClearLog_Click(object sender, RoutedEventArgs e) { LogBox.Document.Blocks.Clear(); _pendingLog.Clear(); _logLength = _logLines = 0; }
+    private async void SavePageMhtml_Click(object sender, RoutedEventArgs e) => await Guard(async () =>
+    {
+        if (_closing || !_ready || !StudioBrowserRunning) { Log("Open a page before saving an MHTML archive."); return; }
+        using var lease = await StudioLeaseAsync("save page as MHTML");
+        var dialog = new SaveFileDialog { Title = "Save Page As MHTML", Filter = "MHTML page archive (*.mhtml)|*.mhtml", DefaultExt = ".mhtml", AddExtension = true,
+            FileName = $"AutoWeaver-page-{DateTime.Now:yyyyMMdd-HHmmss}.mhtml", OverwritePrompt = true };
+        if (dialog.ShowDialog(this) != true) return;
+        await MhtmlPageArchive.SaveAsync(Browser.LiveCore(), dialog.FileName, _windowLifetime.Token);
+        Log("Page archive saved: " + dialog.FileName);
+    });
+
+    private void ClearLog_Click(object sender, RoutedEventArgs e) { LogBox.Document.Blocks.Clear(); _pendingLog.Clear(); _pendingCharacters = 0; _renderedLengths.Clear(); _renderedCharacters = 0; }
 
     // ── Menu, toolbar and keyboard ────────────────────────────────────────────
     private static readonly double[] Speeds = [0.5, 1, 2, 4];
@@ -1227,7 +1347,8 @@ public partial class MainWindow : Window
         {
             (ModifierKeys.Control, Key.Space) => PauseShortcut,
             (ModifierKeys.Control, Key.N) => () => New_Click(this, args),
-            (ModifierKeys.Control, Key.O) => () => OpenLibrary_Click(this, args),
+            (ModifierKeys.Control, Key.O) => () => Import_Click(this, args),
+            (ModifierKeys.Control | ModifierKeys.Shift, Key.S) => () => SaveAsWorkflow_Click(this, args),
             (ModifierKeys.Control, Key.S) => () => Save_Click(this, args),
             (ModifierKeys.Control, Key.B) => () => ToggleSidePanel_Click(this, args),
             (ModifierKeys.Control, Key.L) => () => FocusAddress_Click(this, args),
@@ -1249,30 +1370,76 @@ public partial class MainWindow : Window
     }
     private static bool IsTextInputFocused() => Keyboard.FocusedElement is TextBox;
 
-    private void Window_Closing(object? sender, CancelEventArgs e)
+    private bool _exerciseClosePathForChecks;
+    private bool _shutdownAccepted;
+    private bool _shutdownWaiting;
+    private async void Window_Closing(object? sender, CancelEventArgs e)
     {
-        if (DeferCloseForAgentTask(e)) return;   // an agent task runs: stopped and its browser closed first (MainWindow.AiMode.cs)
-        if (RunSelfTestOnLoad) return; // Fixture recordings must never enter the user's workflow library.
+        if (_shutdownAccepted) return;
+        if (_shutdownWaiting) { e.Cancel = true; return; }
+        if (DeferCloseForAgentTask(e)) return;
+        if (RunSelfTestOnLoad && !_exerciseClosePathForChecks) return;
         ShutdownLog.Begin("Close requested");
-        if (_running || _engine.IsRecording)
+        if ((_running || _engine.IsRecording) && UiDialog.Show(this, "Stop the current session and close AutoWeaver?", "Session in progress", MessageBoxButton.YesNo) != MessageBoxResult.Yes) { e.Cancel = true; return; }
+        e.Cancel = true;
+        try { CommitEditorInputs(); }
+        catch (Exception ex) { UiDialog.Show(this, ex.Message, "Unsaved editor value"); return; }
+        _shutdownWaiting = true; IsEnabled = false;
+        try
         {
-            if (UiDialog.Show(this, "Stop the current session and close AutoWeaver?", "Session in progress", MessageBoxButton.YesNo) != MessageBoxResult.Yes) { e.Cancel = true; return; }
-        }
-        _runCancellation?.Cancel(); _engine.Stop();
-        PersistViewState();
-        if (_dirty && _workflow.Steps.Count > 0)
-        {
-            try { CaptureEditorState(); _store.Save(_workflow); }
-            catch (Exception ex) { if (UiDialog.Show(this, "Your workflow could not be saved: " + ex.Message + "\nClose without saving?", "Unsaved workflow", MessageBoxButton.YesNo) != MessageBoxResult.Yes) e.Cancel = true; }
-        }
-        if (!e.Cancel) {
-            if (!System.IO.File.Exists(System.IO.Path.Combine(_unattendedWorker.RootDirectory, "server-task.txt")))
+            await Task.Yield(); // Do not re-enter the original Closing event.
+            // Flush the last typed/recorded field before cancellation and before saving its recipe.
+            if (_engine.IsRecording) await _engine.StopRecordingAsync().WaitAsync(TimeSpan.FromSeconds(15));
+            _runCancellation?.Cancel(); _engine.Stop();
+            var until = DateTime.UtcNow.AddSeconds(10);
+            while (_engine.IsRunning && DateTime.UtcNow < until) await Task.Delay(50);
+            PersistViewState();
+            if (_dirty && (_workflow.Steps.Count > 0 || _workflow.FilePath != null))
             {
-                try { _unattendedWorker.StopWorker(); ShutdownLog.Write("Asked the background worker to stop"); }
-                catch (Exception ex) { Log("Worker shutdown request failed: " + ex.GetType().Name); ShutdownLog.Write("Worker stop request failed: " + ex.GetType().Name); }
+                try { CaptureEditorState(); _store.Save(_workflow); _dirty = false; }
+                catch (Exception ex)
+                {
+                    if (UiDialog.Show(this, "Your workflow could not be saved: " + ex.Message + "\nClose without saving?", "Unsaved workflow", MessageBoxButton.YesNo) != MessageBoxResult.Yes) return;
+                }
             }
-            else ShutdownLog.Write("Server Worker is installed: it keeps running (by design) so schedules run after sign-out");
-            _closing = true; _ready = false; _windowLifetime.Cancel(); _ipTimer.Stop(); _scheduleTimer.Stop(); }
+            _closing = true; _ready = false; _windowLifetime.Cancel(); _ipTimer.Stop(); _scheduleTimer.Stop();
+            // Each cleanup is independent: a failed worker request must not leave the Studio browser behind.
+            try
+            {
+                if (!_browserSettings.KeepServerWorkerRunningAfterStudioCloses) await _unattendedWorker.StopWorkerAndWaitAsync();
+                else ShutdownLog.Write("Server Worker kept running by the General settings preference.");
+            }
+            catch (Exception ex) { ShutdownLog.Write("Worker shutdown could not be confirmed: " + ex.Message); UiDialog.Show(this, "The worker stop could not be confirmed: " + ex.Message, "Worker shutdown"); }
+            await CloseStudioResourcesAsync();
+            _shutdownAccepted = true;
+        }
+        catch (Exception ex) { ShutdownLog.Write("Close did not complete: " + ex.Message); UiDialog.Show(this, "AutoWeaver could not complete closing: " + ex.Message + "\nYour editor remains open. Save your changes and try again.", "Close interrupted"); }
+        finally { _shutdownWaiting = false; IsEnabled = true; }
+        if (_shutdownAccepted) Close();
+    }
+
+    private async Task CloseStudioResourcesAsync()
+    {
+        EngineMaintenance.StopOwnedHelpers();
+        var owned = _studioBrowserProcess; _studioBrowserProcess = null;
+        var control = _studioBrowser; _studioBrowser = null;
+        try
+        {
+            try { _engine.Dispose(); }
+            finally { control?.Dispose(); }
+        }
+        finally
+        {
+            if (owned != null)
+            {
+                try
+                {
+                    if (!await owned.WaitForExitAsync(TimeSpan.FromSeconds(5)) && !await owned.EndAsync(TimeSpan.FromSeconds(5)))
+                        throw new TimeoutException("The Studio browser process did not exit.");
+                }
+                finally { owned.Dispose(); }
+            }
+        }
     }
 
     private async Task RunSelfTestAsync()

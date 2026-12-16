@@ -90,12 +90,25 @@ public static class RecordedStepRules
     public static string? Rejection(WorkflowStep? step, IReadOnlySet<string> kinds)
     {
         if (step == null) return "The page sent an empty action.";
-        if (!kinds.Contains(step.Kind) || step.Kind is "screenshot" or "extract") return $"The page sent an action of an unsupported kind ({Cut(step.Kind, 40)}).";
+        // The execution engine also knows about network requests, data exports,
+        // and other editor-only actions. A page cannot author those through the recorder.
+        if (!kinds.Contains(step.Kind) || step.Kind is not ("click" or "doubleClick" or "rightClick" or "check" or
+            "uncheck" or "fill" or "type" or "select" or "key" or "scroll" or "move" or "drag" or "manual"))
+            return $"The page sent an action of an unsupported kind ({Cut(step.Kind, 40)}).";
         if (step.Selector == null || step.Value == null || step.Label == null || step.Url == null || step.Path == null) return "The page sent an incomplete action.";
         if (step.Selector.Length > 10000) return "The element's selector is longer than 10,000 characters.";
         if (step.Value.Length > 100000) return "The typed value is longer than 100,000 characters (the most a step can replay).";
         if (step.Label.Length > 500) return "The action's description is longer than 500 characters.";
         return null;
+    }
+
+    // Called only for new page messages, never for saved steps or edits made in Studio.
+    internal static void ClearEditorSettings(WorkflowStep step)
+    {
+        step.ApiEndpoint=""; step.TrackApiValueOnJobs=false;
+        step.Api=null; step.Ai=null; step.Fetch=null; step.Download=null;
+        step.Change=null; step.Assign=null; step.Condition=null; step.Repeat=null;
+        step.ContinueOnError=false; step.Question=null; step.Outcome=null;
     }
 
     /// <summary>Recovery hints are bounded by their own setters; a sensitive field keeps only its kind.</summary>

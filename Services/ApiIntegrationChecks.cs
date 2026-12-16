@@ -85,7 +85,7 @@ public static class ApiIntegrationChecks
                 var rejected = Api("fill", "#name", "/reject-cached"); rejected.TimeoutMs = 300;
                 var failed = false;
                 try { await engine.ReplayAsync(Flow(rejected, Api("fill", "#email", "/must-not-follow-retry")), Options(), CancellationToken.None); }
-                catch (TimeoutException) { failed = true; }
+                catch (InvalidOperationException ex) { failed = ex.Message.Contains("API fill verification failed", StringComparison.Ordinal); }
                 Check(failed && fixture.Count("/reject-cached") == 1 && fixture.Count("/must-not-follow-retry") == 0,
                     "Rejected API field was refetched or the next step ran.");
             }

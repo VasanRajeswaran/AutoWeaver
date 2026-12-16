@@ -31,6 +31,7 @@ public sealed class SettingsWindow : Window
     private readonly List<(ListBoxItem Header, List<ListBoxItem> Entries)> _groups = new();
     private readonly Grid _host = new();
     private readonly Dictionary<string, FrameworkElement> _built = new();
+    private readonly FluentIcon _pageIcon = UiTheme.Glyph("settings_20_regular",23,UiTheme.AccentText);
     private readonly TextBlock _title = UiTheme.PageTitle("");
     private readonly TextBlock _description = new() { TextWrapping = TextWrapping.Wrap, FontSize = 13, Margin = new Thickness(0, 2, 0, 0) };
     private readonly TextBlock _status = new() { TextWrapping = TextWrapping.Wrap, VerticalAlignment = VerticalAlignment.Center, FontSize = 12, Margin = new Thickness(0, 0, 16, 0) };
@@ -53,11 +54,15 @@ public sealed class SettingsWindow : Window
         var rail = BuildRail(); DockPanel.SetDock(rail, Dock.Left); layout.Children.Add(rail);
 
         // Header: the page's name and what it controls, over a fine rule.
-        var header = new StackPanel { Margin = new Thickness(32, 26, 32, 14) };
+        var header = new StackPanel { VerticalAlignment=VerticalAlignment.Center };
+        var titleRow = new DockPanel { Margin=new Thickness(28,18,28,16) };
+        titleRow.Children.Add(new Border { Child=_pageIcon, CornerRadius=new CornerRadius(10),
+            Width=40,Height=40,Background=UiTheme.BackgroundFor(UiStatus.Accent),Margin=new Thickness(0,0,12,0),VerticalAlignment=VerticalAlignment.Center });
+        titleRow.Children.Add(header);
         _title.Margin = new Thickness(0);
         _description.SetResourceReference(TextBlock.ForegroundProperty, "Muted");
         header.Children.Add(_title); header.Children.Add(_description);
-        var headerBox = new Border { Child = header, BorderThickness = new Thickness(0, 0, 0, 1) };
+        var headerBox = new Border { Child = titleRow, BorderThickness = new Thickness(0, 0, 0, 1) };
         headerBox.SetResourceReference(Border.BorderBrushProperty, "Line");
         DockPanel.SetDock(headerBox, Dock.Top);
 
@@ -78,7 +83,7 @@ public sealed class SettingsWindow : Window
         _status.SetResourceReference(TextBlock.ForegroundProperty, "Muted");
         _status.Margin = new Thickness(commands.Count > 0 ? 8 : 0, 0, 16, 0);
         footer.Children.Add(_status);
-        var footerBox = new Border { Child = footer, BorderThickness = new Thickness(0, 1, 0, 0) };
+        var footerBox = new Border { Child = footer, Background=UiTheme.Chrome, BorderThickness = new Thickness(0, 1, 0, 0) };
         footerBox.SetResourceReference(Border.BorderBrushProperty, "Line");
         DockPanel.SetDock(footerBox, Dock.Bottom);
 
@@ -107,7 +112,7 @@ public sealed class SettingsWindow : Window
 
         var top = new StackPanel { Margin = new Thickness(18, 22, 16, 12) };
         var brand = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(2, 0, 0, 16) };
-        if (Icon("settings_20_regular", 20) is { } gear) { gear.Margin = new Thickness(0, 0, 10, 0); brand.Children.Add(gear); }
+        if (PageIcon("settings_20_regular", 20) is { } gear) { gear.Margin = new Thickness(0, 0, 10, 0); brand.Children.Add(gear); }
         brand.Children.Add(new TextBlock { Text = "Preferences", FontSize = 17, FontWeight = FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center });
         top.Children.Add(brand);
 
@@ -146,7 +151,7 @@ public sealed class SettingsWindow : Window
             foreach (var page in group)
             {
                 var row = new StackPanel { Orientation = Orientation.Horizontal };
-                if (Icon(page.Icon, 16) is { } icon) { icon.Margin = new Thickness(0, 0, 10, 0); row.Children.Add(icon); }
+                if (PageIcon(page.Icon, 16) is { } icon) { icon.Margin = new Thickness(0, 0, 10, 0); row.Children.Add(icon); }
                 row.Children.Add(new TextBlock { Text = page.Title, VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis });
                 var item = new ListBoxItem { Content = row, ToolTip = page.Description };
                 item.SetResourceReference(StyleProperty, "NavItem");
@@ -169,7 +174,7 @@ public sealed class SettingsWindow : Window
         return new ControlTemplate(typeof(ListBoxItem)) { VisualTree = presenter };
     }
 
-    private static FluentIcon? Icon(string name, double size)
+    private static FluentIcon? PageIcon(string name, double size)
         => Application.Current.TryFindResource("Fi." + name) is Geometry data ? new FluentIcon { Data = data, Size = size, VerticalAlignment = VerticalAlignment.Center } : null;
 
     /// <summary>Shows the pages whose title, group, description or keywords contain every word of <paramref name="query"/>.</summary>
@@ -208,6 +213,7 @@ public sealed class SettingsWindow : Window
     private void Show(SettingsPage page)
     {
         Current = page;
+        _pageIcon.Data = TryFindResource("Fi."+page.Icon) as Geometry ?? (Geometry)FindResource("Fi.settings_20_regular");
         _title.Text = page.Title; _description.Text = page.Description;
         AutomationProperties.SetName(_host, page.Title);
         FrameworkElement element;
@@ -237,7 +243,7 @@ public sealed class SettingsWindow : Window
     private FrameworkElement Blocked(SettingsPage page, string reason)
     {
         if (_blocked != null) _host.Children.Remove(_blocked);
-        var retry = UiTheme.Button("Try again", () => Show(page));
+        var retry = UiTheme.Button("Try Again", () => Show(page));
         var panel = new StackPanel { Margin = HostableWindow.PagePadding };
         panel.Children.Add(UiTheme.Banner(reason, UiStatus.Warning));
         panel.Children.Add(UiTheme.ActionRow(retry));

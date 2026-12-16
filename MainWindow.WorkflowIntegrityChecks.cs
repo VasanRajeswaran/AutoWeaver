@@ -1,4 +1,4 @@
-using System.Diagnostics;
+﻿using System.Diagnostics;
 using System.IO;
 using System.Text.Json;
 using System.Windows;
@@ -24,10 +24,30 @@ public partial class MainWindow
             while (!window._ready && clock.Elapsed < TimeSpan.FromSeconds(30)) await Task.Delay(30, deadline.Token);
             if (!window._ready) throw new Exception("Studio did not initialize");
             window._engine.Proxy.UseDirect(); window._browserSettings.MouseMode = MouseModes.BrowserOnly;
+            var emptyFile = new Workflow { Steps = new() { new() { Kind="wait", Value="1" } } };
+            window._store.Save(emptyFile);
+            emptyFile.Steps.Clear();
+            window._store.Save(emptyFile);
+            window.SetWorkflow(emptyFile);
+            window.New_Click(window, new RoutedEventArgs());
+            Check("New Workflow detaches from an empty saved document",
+                window._workflow.FilePath == null && window._workflow.Id != emptyFile.Id &&
+                WorkflowStore.ReadFile(emptyFile.FilePath!).Steps.Count == 0);
+            var pendingRestore = new Workflow { Steps = new() { new() { Kind="wait", Value="1" } } };
+            pendingRestore.Editor = new() { TopStepId = pendingRestore.Steps[0].Id };
+            window.SetWorkflow(pendingRestore);
+            pendingRestore.Steps.Clear();
+            await window.Dispatcher.InvokeAsync(()=>{},System.Windows.Threading.DispatcherPriority.ApplicationIdle);
+            Check("queued scroll restoration tolerates a cleared editor",window.StepsList.Items.Count==0);
             var nest = new StepNest(); var first = new WorkflowStep { Label = "Choice A", NestId = nest.Id };
             var second = new WorkflowStep { Label = "Choice B", NestId = nest.Id }; var next = new WorkflowStep { Label = "Next" };
             var flow = new Workflow { Nests = [nest], Steps = new() { first, second, next } };
             window.SetWorkflow(flow);
+            var autoRotate = window.BuildStepToolsMenu().Items.OfType<System.Windows.Controls.MenuItem>()
+                .Single(i => i.Header?.ToString() == "Enable Auto Rotate For All Nests");
+            autoRotate.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.MenuItem.ClickEvent));
+            Check("Tools command enables Auto Rotate and marks edits without being a checkbox", nest.ChooseAvailable && window._dirty && !autoRotate.IsCheckable);
+            nest.ChooseAvailable = false;
             var before = flow.Steps.Select(s => s.Id).ToArray();
             for (var i = 0; i < 10; i++) { nest.Collapsed = !nest.Collapsed; window.RefreshNests(); }
             Check("actual editor nest folding preserves order", before.SequenceEqual(flow.Steps.Select(s => s.Id)));
@@ -91,11 +111,23 @@ public partial class MainWindow
             window._store.Save(flow); nest.Collapsed = true; window._store.SaveViewState(flow);
             var loaded = window._store.LoadAll().Single(w => w.Id == flow.Id);
             Check("save and view-state patch preserve ordered definitions", loaded.Steps.Select(s => s.Id).SequenceEqual(flow.Steps.Select(s => s.Id)));
+            foreach (var running in new[] { false, true })
+            {
+                var group = new StepGroup { Name = "Delete group fixture" };
+                var grouped = new Workflow { Groups = [group], Steps = new() { new() { Kind="wait", Value="1", GroupId=group.Id }, new() { Kind="wait", Value="2", GroupId=group.Id }, new() { Kind="wait", Value="3" } } };
+                window.SetWorkflow(grouped); window.StepsList.SelectedItems.Clear(); window._contextGroupId=group.Id; window._running=running;
+                window.DeleteStep_Click(window,new RoutedEventArgs());
+                Check("group-header Delete removes its members with no selected row (running=" + running + ")",grouped.Steps.Count==1 && grouped.Steps[0].Value=="3" && window._dirty);
+                window._running=false; window._contextGroupId=null;
+            }
+            window.SetWorkflow(recording);
             recording.Steps[0].Hints = probeStep.Hints; recording.Steps[0].Question = probeStep.Question;
             window._store.Save(recording);
             var savedRecording = window._store.LoadAll().Single(w => w.Id == recording.Id);
             Check("recorded sequence and question rule survive actual store reload", savedRecording.Steps.Select(s => s.Id).SequenceEqual(recording.Steps.Select(s => s.Id)) && savedRecording.Steps[0].Question?.Pattern == probeStep.Question.Pattern);
         }
-        finally { window.Close(); lines.Add(failures == 0 ? "ALL PASSED" : $"FAILED {failures}"); File.WriteAllLines(file, lines); }
+        finally { window.Close(); }
+        lines.Add(failures == 0 ? "ALL PASSED" : $"FAILED {failures}");
+        File.WriteAllLines(file, lines);
     }
 }

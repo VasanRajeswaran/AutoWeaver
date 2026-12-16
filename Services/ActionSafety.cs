@@ -6,7 +6,10 @@ using AutoWeaver.Services.Observation;
 namespace AutoWeaver.Services;
 
 /// <summary>A step of this run that may have changed something on a server (an order, a payment, a deletion…).</summary>
-public sealed record CommittedAction(int StepNumber, string Label, string Evidence, bool Uncertain);
+public sealed record CommittedAction(int StepNumber, string Label, string Evidence, bool Uncertain)
+{
+    public string? ActionId { get; init; }
+}
 
 /// <summary>
 /// The actions of one run that may not be repeated automatically. Once a run has one, a failure later in the run is
@@ -20,7 +23,7 @@ public sealed class ActionLedger
     private readonly List<CommittedAction> _items = new();
     private readonly object _gate = new();
     /// <summary>Steps that acted but had no evidence when they ended: looked at again for late evidence (bounded).</summary>
-    private readonly List<(WorkflowStep Step, int Number, ObservationHub Hub)> _watched = new();
+    private readonly List<(WorkflowStep Step, int Number, ObservationHub Hub, string Identity)> _watched = new();
     public IReadOnlyList<CommittedAction> Items { get { Refresh(); lock (_gate) return _items.ToList(); } }
     public bool Any { get { Refresh(); lock (_gate) return _items.Count > 0; } }
     public void Clear() { lock (_gate) { _items.Clear(); _watched.Clear(); } }
@@ -28,7 +31,7 @@ public sealed class ActionLedger
     {
         lock (_gate)
         {
-            if (_items.Any(i => i.StepNumber == action.StepNumber)) return false;
+            if (_items.Any(i => action.ActionId == null ? i.ActionId == null && i.StepNumber == action.StepNumber : i.ActionId == action.ActionId)) return false;
             _items.Add(action); return true;
         }
     }
@@ -38,15 +41,17 @@ public sealed class ActionLedger
     /// is new (for the run log). A step without evidence yet stays watched for evidence that arrives later. The same
     /// rules for every engine and every way a run starts (manual, scheduled, Background, Server Worker).
     /// </summary>
-    public CommittedAction? Assess(WorkflowStep step, int number, ObservationHub hub, bool started = true)
+    public CommittedAction? Assess(WorkflowStep step, int number, ObservationHub hub, bool started = true, string? identity = null)
     {
+        identity ??= step.Id;
         var committed = ActionSafety.Assess(step, number, hub.RequestsForLatest(step.Id), started, hub.DroppedSince(step.Id));
+        if (committed != null) committed = committed with { ActionId = identity };
         if (committed != null) return Add(committed) ? committed : null;
         if (started && step.Repeat != ActionSafety.Safe)
             lock (_gate)
             {
-                _watched.RemoveAll(w => w.Number == number);
-                _watched.Add((step, number, hub));
+                _watched.RemoveAll(w => w.Identity == identity);
+                _watched.Add((step, number, hub, identity));
                 if (_watched.Count > 512) _watched.RemoveAt(0);
             }
         return null;
@@ -55,15 +60,15 @@ public sealed class ActionLedger
     /// <summary>Looks at watched steps again: an order-like request or WebSocket message linked to one after it ended.</summary>
     private void Refresh()
     {
-        List<(WorkflowStep Step, int Number, ObservationHub Hub)> watched;
+        List<(WorkflowStep Step, int Number, ObservationHub Hub, string Identity)> watched;
         lock (_gate) { if (_watched.Count == 0) return; watched = _watched.ToList(); }
-        foreach (var (step, number, hub) in watched)
+        foreach (var (step, number, hub, identity) in watched)
         {
             if (ActionSafety.AssessLate(step, number, hub.RequestsForLatest(step.Id)) is not { } late) continue;
             lock (_gate)
             {
-                _watched.RemoveAll(w => w.Number == number);
-                if (!_items.Any(i => i.StepNumber == number)) _items.Add(late);
+                _watched.RemoveAll(w => w.Identity == identity);
+                if (!_items.Any(i => i.ActionId == identity)) _items.Add(late with { ActionId = identity });
             }
         }
     }

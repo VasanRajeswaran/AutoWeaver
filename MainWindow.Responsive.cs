@@ -1,5 +1,4 @@
 using System.Windows;
-using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 
@@ -13,9 +12,8 @@ namespace AutoWeaver;
 /// </summary>
 public partial class MainWindow
 {
-    // Logical widths (scale-independent) measured at 100%: labels need ~1060 px with the address bar; icons only ~700.
-    private const double ToolbarLabelsWidth = 1060, ToolbarOneRowWidth = 700;
-    private bool? _toolbarCompact, _toolbarTwoRows;
+    private bool? _toolbarTwoRows;
+    private int _toolbarDensity = -1;
     /// <summary>Layout checks host windows that need a running Studio engine (browser settings).</summary>
     internal bool ReadyForChecks => _ready;
     internal Services.BrowserAutomation EngineForChecks => _engine;
@@ -25,24 +23,26 @@ public partial class MainWindow
     {
         if (!e.WidthChanged) return;
         var width = ToolbarBar.ActualWidth;
-        // Hysteresis of 24 px so a window edge near a threshold does not make the toolbar flicker between layouts.
-        var compact = _toolbarCompact == true ? width < ToolbarLabelsWidth + 24 : width < ToolbarLabelsWidth;
-        var twoRows = _toolbarTwoRows == true ? width < ToolbarOneRowWidth + 24 : width < ToolbarOneRowWidth;
-        if (compact != _toolbarCompact) { _toolbarCompact = compact; SetToolbarLabels(!compact); }
-        if (twoRows != _toolbarTwoRows) { _toolbarTwoRows = twoRows; SetAddressRow(twoRows); }
-    }
-
-    private void SetToolbarLabels(bool visible)
-    {
-        foreach (var button in ToolbarLeft.Children.OfType<Button>())
+        // Reserve space for "Finish recording", the AI state and a usable address field.
+        var twoRows = width < (_toolbarTwoRows == true ? 820 : 800);
+        if (twoRows != _toolbarTwoRows) { _toolbarTwoRows = twoRows; _toolbarDensity = -1; SetAddressRow(twoRows); }
+        var space = width - (twoRows ? 0 : 380);
+        var density = space >= 770 ? 3 : space >= 635 ? 2 : space >= 545 ? 1 : 0;
+        if (_toolbarDensity == density) return;
+        _toolbarDensity = density;
+        void Label(Button button, bool visible)
         {
-            if (button.Content is not StackPanel panel) continue;
-            foreach (var label in panel.Children.OfType<TextBlock>())
-            {
-                if (string.IsNullOrEmpty(AutomationProperties.GetName(button))) AutomationProperties.SetName(button, label.Text);
-                label.Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
-            }
+            if (button.Content is StackPanel panel)
+                foreach (var text in panel.Children.OfType<TextBlock>())
+                    text.Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
         }
+        Label(RecordButton, density >= 1);
+        Label(RunButton, density >= 1);
+        Label(InspectButton, density >= 2);
+        Label(RunDebugButton, density >= 2);
+        Label(AiModeButton, density >= 3);
+        Label(ReviewDebugButton, density >= 3);
+        Label(LocalPageButton, twoRows || density >= 3);
     }
 
     private void SetAddressRow(bool ownRow)

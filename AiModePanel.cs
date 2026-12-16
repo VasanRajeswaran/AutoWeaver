@@ -565,7 +565,7 @@ public sealed partial class AiModePanel : Border
     private Task<string?> ChooseFileAsync(string what)
     {
         if (TestIsolation.Active && ChooseFileForChecks != null) return Task.FromResult(ChooseFileForChecks(what));
-        var dialog = new Microsoft.Win32.OpenFileDialog { Title = "Choose the file to upload" + (what.Length > 0 ? ": " + AiProviders.Trim(what, 80) : ""), CheckFileExists = true };
+        var dialog = new Microsoft.Win32.OpenFileDialog { Title = "Choose The File To Upload" + (what.Length > 0 ? ": " + AiProviders.Trim(what, 80) : ""), CheckFileExists = true };
         return Task.FromResult(dialog.ShowDialog(Window.GetWindow(this)) == true ? dialog.FileName : null);
     }
 
@@ -576,7 +576,7 @@ public sealed partial class AiModePanel : Border
         var window = new Window { Title = "AI Mode · Settings", Width = 520, SizeToContent = SizeToContent.Height, Owner = Window.GetWindow(this), WindowStartupLocation = WindowStartupLocation.CenterOwner, ResizeMode = ResizeMode.NoResize };
         window.SetResourceReference(StyleProperty, typeof(Window));
         var panel = new StackPanel { Margin = new Thickness(20) };
-        panel.Children.Add(AiCompletionAgentsWindow.Heading("AI Mode settings", 18));
+        panel.Children.Add(AiCompletionAgentsWindow.Heading("AI Mode Settings", 18));
         CheckBox Toggle(string text, bool value, Action<bool> set) { var c = new CheckBox { Content = text, IsChecked = value, Margin = new Thickness(0, 4, 0, 4) }; c.SetResourceReference(Control.ForegroundProperty, "Text"); c.Checked += (_, _) => set(true); c.Unchecked += (_, _) => set(false); panel.Children.Add(c); return c; }
         panel.Children.Add(new TextBlock { Text = "Act mode may", FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 8, 0, 2) });
         Toggle("Fill in non-sensitive fields", _settings.AllowFill, v => _settings.AllowFill = v);

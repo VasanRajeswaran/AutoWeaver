@@ -18,8 +18,8 @@
   <Color x:Key="C.BorderStrong">#4A4F5D</Color>
   <Color x:Key="C.Divider">#2A2D36</Color>
   <Color x:Key="C.Text">#E7E9EF</Color>
-  <Color x:Key="C.TextSecondary">#A7ADBB</Color>
-  <Color x:Key="C.TextTertiary">#7D8394</Color>
+  <Color x:Key="C.TextSecondary">#B1BACD</Color>
+  <Color x:Key="C.TextTertiary">#9198AB</Color>
   <Color x:Key="C.Accent">#3B8FEA</Color>
   <Color x:Key="C.AccentText">#8CC8FF</Color>
   <Color x:Key="C.Field">#101116</Color>
@@ -67,18 +67,18 @@
   <LinearGradientBrush x:Key="Banner.Accent" StartPoint="0,0" EndPoint="0,1"><GradientStop Color="#333B8FEA" Offset="0"/><GradientStop Color="#123B8FEA" Offset="1"/></LinearGradientBrush>
 
   <!-- Tactile control faces: a restrained vertical shading (never a colourful gradient). -->
-  <LinearGradientBrush x:Key="Face.Secondary" StartPoint="0,0" EndPoint="0,1"><GradientStop Color="#2E313A" Offset="0"/><GradientStop Color="#24262E" Offset="1"/></LinearGradientBrush>
-  <LinearGradientBrush x:Key="Face.Primary" StartPoint="0,0" EndPoint="0,1"><GradientStop Color="#2272D0" Offset="0"/><GradientStop Color="#1858A8" Offset="1"/></LinearGradientBrush>
-  <!-- A selected choice (segmented buttons, day toggles): neutral, lighter than a button, never a colour. -->
-  <LinearGradientBrush x:Key="Face.Selected" StartPoint="0,0" EndPoint="0,1"><GradientStop Color="#454A57" Offset="0"/><GradientStop Color="#383C47" Offset="1"/></LinearGradientBrush>
-  <SolidColorBrush x:Key="Border.Selected" Color="#7A8194"/>
+  <LinearGradientBrush x:Key="Face.Secondary" StartPoint="0,0" EndPoint="0,1"><GradientStop Color="#2B303C" Offset="0"/><GradientStop Color="#242933" Offset="1"/></LinearGradientBrush>
+  <LinearGradientBrush x:Key="Face.Primary" StartPoint="0,0" EndPoint="0,1"><GradientStop Color="#347FDE" Offset="0"/><GradientStop Color="#235DBD" Offset="1"/></LinearGradientBrush>
+  <!-- Selected choices use the same blue tint as other active commands. -->
+  <LinearGradientBrush x:Key="Face.Selected" StartPoint="0,0" EndPoint="0,1"><GradientStop Color="#29476B" Offset="0"/><GradientStop Color="#1E3856" Offset="1"/></LinearGradientBrush>
+  <SolidColorBrush x:Key="Border.Selected" Color="#4575A5"/>
   <!-- Randomized nests: a quiet neutral face, told apart by the shuffle tile and indentation, not by colour. -->
   <LinearGradientBrush x:Key="Face.Nest" StartPoint="0,0" EndPoint="0,1"><GradientStop Color="#2A2D36" Offset="0"/><GradientStop Color="#23262E" Offset="1"/></LinearGradientBrush>
   <SolidColorBrush x:Key="Line.Nest" Color="#3A3E4A"/>
   <LinearGradientBrush x:Key="Face.Tool" StartPoint="0,0" EndPoint="0,1"><GradientStop Color="#272930" Offset="0"/><GradientStop Color="#1F2128" Offset="1"/></LinearGradientBrush>
   <SolidColorBrush x:Key="Face.Tertiary" Color="#1D1F26"/>
   <SolidColorBrush x:Key="Border.Control" Color="#3D414E"/>
-  <SolidColorBrush x:Key="Border.Primary" Color="#5AA6F2"/>
+  <SolidColorBrush x:Key="Border.Primary" Color="#609EFA"/>
   <SolidColorBrush x:Key="Border.Danger" Color="#6B3B46"/>
   <SolidColorBrush x:Key="Edge.Highlight" Color="#16FFFFFF"/>
   <SolidColorBrush x:Key="Edge.HighlightPrimary" Color="#30FFFFFF"/>
@@ -99,10 +99,10 @@
   <Thickness x:Key="Space.L">16</Thickness>
   <Thickness x:Key="Space.XL">24</Thickness>
   <Thickness x:Key="Pad.Card">16,14</Thickness>
-  <CornerRadius x:Key="ControlRadius">5</CornerRadius>
-  <CornerRadius x:Key="CardRadius">6</CornerRadius>
-  <CornerRadius x:Key="PopupRadius">6</CornerRadius>
-  <CornerRadius x:Key="ChipRadius">3</CornerRadius>
+  <CornerRadius x:Key="ControlRadius">7</CornerRadius>
+  <CornerRadius x:Key="CardRadius">10</CornerRadius>
+  <CornerRadius x:Key="PopupRadius">8</CornerRadius>
+  <CornerRadius x:Key="ChipRadius">5</CornerRadius>
   <sys:Double x:Key="Height.Control">30</sys:Double>
   <sys:Double x:Key="Height.Compact">26</sys:Double>
   <sys:Double x:Key="Opacity.Disabled">0.45</sys:Double>
@@ -123,35 +123,55 @@
   <!-- Secondary (the default): neutral face; hover lightens, press darkens and settles the content by a pixel. -->
   <Style TargetType="Button">
     <Setter Property="Foreground" Value="{StaticResource Text}"/><Setter Property="Background" Value="{StaticResource Face.Secondary}"/><Setter Property="BorderBrush" Value="{StaticResource Border.Control}"/>
-    <Setter Property="BorderThickness" Value="1"/><Setter Property="Padding" Value="12,5"/><Setter Property="MinHeight" Value="{StaticResource Height.Control}"/><Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+    <Setter Property="BorderThickness" Value="1"/><Setter Property="Padding" Value="11,5"/><Setter Property="MinHeight" Value="{StaticResource Height.Control}"/><Setter Property="FocusVisualStyle" Value="{x:Null}"/>
     <Setter Property="Cursor" Value="Hand"/><Setter Property="FontFamily" Value="{StaticResource Font.UI}"/><Setter Property="SnapsToDevicePixels" Value="True"/>
-    <Setter Property="ui:Tactile.Highlight" Value="{StaticResource Edge.Highlight}"/>
+    <Setter Property="ui:Tactile.Highlight" Value="Transparent"/>
+    <Setter Property="FontWeight" Value="SemiBold"/>
+    <Setter Property="FontSize" Value="12"/>
+    <Setter Property="ToolTipService.InitialShowDelay" Value="400"/>
+    <Setter Property="ToolTipService.ShowOnDisabled" Value="True"/>
     <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Button">
       <Grid SnapsToDevicePixels="True">
-        <Border x:Name="Focus" Margin="-3" CornerRadius="7" BorderBrush="{StaticResource FieldFocus}" BorderThickness="2" Opacity="0"/>
+        <Border x:Name="Focus" Panel.ZIndex="1" IsHitTestVisible="False" CornerRadius="7" BorderBrush="#A5D4FF" BorderThickness="1.5" Opacity="0"/>
         <Border x:Name="Shell" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="{StaticResource ControlRadius}"/>
-        <Border x:Name="Edge" Margin="1" BorderBrush="{TemplateBinding ui:Tactile.Highlight}" BorderThickness="0,1,0,0" CornerRadius="4,4,0,0"/>
-        <Border x:Name="Light" Margin="1" Background="White" CornerRadius="4" Opacity="0"/>
-        <Border x:Name="Shade" Margin="1" Background="Black" CornerRadius="4" Opacity="0"/>
+        <Border x:Name="Edge" Margin="1" BorderBrush="{TemplateBinding ui:Tactile.Highlight}" BorderThickness="0,1,0,0" CornerRadius="6,6,0,0"/>
+        <Border x:Name="Light" Margin="1" Background="White" CornerRadius="6" Opacity="0"/>
+        <Border x:Name="Shade" Margin="1" Background="Black" CornerRadius="6" Opacity="0"/>
         <ContentPresenter x:Name="Content" Margin="{TemplateBinding Padding}" HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}" VerticalAlignment="Center" RecognizesAccessKey="True"/>
       </Grid>
       <ControlTemplate.Triggers>
-        <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Light" Property="Opacity" Value="0.06"/><Setter TargetName="Shell" Property="BorderBrush" Value="{StaticResource LineStrong}"/></Trigger>
+        <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Light" Property="Opacity" Value="0.09"/><Setter TargetName="Shell" Property="BorderBrush" Value="{StaticResource LineStrong}"/></Trigger>
+            <MultiDataTrigger>
+              <MultiDataTrigger.Conditions>
+                <Condition Binding="{Binding IsMouseOver, RelativeSource={RelativeSource Self}}" Value="True"/>
+                <Condition Binding="{Binding Source={x:Static SystemParameters.ClientAreaAnimation}}" Value="True"/>
+              </MultiDataTrigger.Conditions>
+              <MultiDataTrigger.EnterActions><BeginStoryboard><Storyboard><DoubleAnimation Storyboard.TargetName="Light" Storyboard.TargetProperty="Opacity" From="0" To="0.09" Duration="0:0:0.09" FillBehavior="Stop"/></Storyboard></BeginStoryboard></MultiDataTrigger.EnterActions>
+              <MultiDataTrigger.ExitActions><BeginStoryboard><Storyboard><DoubleAnimation Storyboard.TargetName="Light" Storyboard.TargetProperty="Opacity" From="0.09" To="0" Duration="0:0:0.13" FillBehavior="Stop"/></Storyboard></BeginStoryboard></MultiDataTrigger.ExitActions>
+            </MultiDataTrigger>
         <Trigger Property="IsPressed" Value="True"><Setter TargetName="Light" Property="Opacity" Value="0"/><Setter TargetName="Shade" Property="Opacity" Value="0.18"/><Setter TargetName="Edge" Property="Opacity" Value="0"/><Setter TargetName="Content" Property="RenderTransform"><Setter.Value><TranslateTransform Y="1"/></Setter.Value></Setter></Trigger>
         <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Focus" Property="Opacity" Value="1"/></Trigger>
         <Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value="{StaticResource Opacity.Disabled}"/><Setter Property="Cursor" Value="Arrow"/></Trigger>
       </ControlTemplate.Triggers>
     </ControlTemplate></Setter.Value></Setter>
   </Style>
-  <!-- Every button looks the same: one neutral face, one border, one text colour. The role keys below (Primary, Danger,
-       Subtle...) are kept so callers still compile, but they differ only in size (regular or compact), never in colour. -->
+  <!-- Shared command roles, including compact actions in dense toolbars. -->
   <Style x:Key="Secondary" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}"/>
-  <Style x:Key="Primary" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}"/>
-  <Style x:Key="Small" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}"><Setter Property="Padding" Value="9,2"/><Setter Property="MinHeight" Value="{StaticResource Height.Compact}"/><Setter Property="FontSize" Value="{StaticResource Size.Small}"/></Style>
-  <Style x:Key="SmallPrimary" TargetType="Button" BasedOn="{StaticResource Small}"/>
-  <Style x:Key="Subtle" TargetType="Button" BasedOn="{StaticResource Small}"/>
-  <Style x:Key="Tertiary" TargetType="Button" BasedOn="{StaticResource Small}"/>
-  <Style x:Key="Danger" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}"/>
+  <Style x:Key="Primary" TargetType="Button" BasedOn="{StaticResource Secondary}">
+    <Setter Property="Foreground" Value="White"/><Setter Property="Background" Value="{StaticResource Face.Primary}"/><Setter Property="BorderBrush" Value="{StaticResource Border.Primary}"/>
+  </Style>
+  <Style x:Key="SoftAction" TargetType="Button" BasedOn="{StaticResource Secondary}">
+    <Setter Property="Foreground" Value="#A5D0FF"/><Setter Property="Background" Value="#1D304A"/><Setter Property="BorderBrush" Value="#324F74"/>
+  </Style>
+  <Style x:Key="Small" TargetType="Button" BasedOn="{StaticResource Secondary}"><Setter Property="Padding" Value="8,2"/><Setter Property="MinHeight" Value="{StaticResource Height.Compact}"/></Style>
+  <Style x:Key="SmallPrimary" TargetType="Button" BasedOn="{StaticResource Primary}"><Setter Property="Padding" Value="8,2"/><Setter Property="MinHeight" Value="{StaticResource Height.Compact}"/></Style>
+  <Style x:Key="Subtle" TargetType="Button" BasedOn="{StaticResource Small}">
+    <Setter Property="Foreground" Value="#CCD4E4"/><Setter Property="Background" Value="#0BFFFFFF"/><Setter Property="BorderBrush" Value="{StaticResource Line}"/>
+  </Style>
+  <Style x:Key="Tertiary" TargetType="Button" BasedOn="{StaticResource Subtle}"><Setter Property="BorderBrush" Value="Transparent"/><Setter Property="Background" Value="Transparent"/></Style>
+  <Style x:Key="Danger" TargetType="Button" BasedOn="{StaticResource Secondary}">
+    <Setter Property="Foreground" Value="#FFA7B0"/><Setter Property="Background" Value="#33222B"/><Setter Property="BorderBrush" Value="#603441"/>
+  </Style>
   <!-- A true hyperlink (opens a resource): underlined accent text, never used for app commands. -->
   <Style x:Key="Link" TargetType="Button">
     <Setter Property="Foreground" Value="{StaticResource AccentText}"/><Setter Property="Cursor" Value="Hand"/><Setter Property="FocusVisualStyle" Value="{x:Null}"/><Setter Property="FontSize" Value="{StaticResource Size.Small}"/>
@@ -170,7 +190,7 @@
     <Setter Property="Padding" Value="8,0"/><Setter Property="Height" Value="28"/><Setter Property="MinHeight" Value="28"/><Setter Property="MinWidth" Value="28"/><Setter Property="FontSize" Value="{StaticResource Size.Small}"/>
     <Setter Property="Focusable" Value="False"/><Setter Property="Margin" Value="1,0"/>
   </Style>
-  <Style x:Key="ToolPrimary" TargetType="Button" BasedOn="{StaticResource Tool}"/>
+  <Style x:Key="ToolPrimary" TargetType="Button" BasedOn="{StaticResource Tool}"><Setter Property="Background" Value="{StaticResource Face.Primary}"/><Setter Property="BorderBrush" Value="{StaticResource Border.Primary}"/><Setter Property="Foreground" Value="White"/></Style>
   <!-- Status-bar commands (engine, IP, run connection, schedule): small chips that read as buttons at rest. -->
   <Style x:Key="StatusButton" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
     <Setter Property="Background" Value="#0CFFFFFF"/><Setter Property="BorderBrush" Value="#2E313B"/><Setter Property="Padding" Value="7,1"/><Setter Property="MinHeight" Value="20"/><Setter Property="Height" Value="22"/>
@@ -291,14 +311,47 @@
     <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="RadioButton"><Grid Background="Transparent"><Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions><Grid Width="16" Height="16" VerticalAlignment="Center"><Ellipse x:Name="Ring" Stroke="{StaticResource LineStrong}" StrokeThickness="1" Fill="{StaticResource Field}"/><Ellipse x:Name="Dot" Width="8" Height="8" Fill="#FFFFFF" Visibility="Hidden"/></Grid><ContentPresenter Grid.Column="1" Margin="7,0,0,0" VerticalAlignment="Center" RecognizesAccessKey="True"/></Grid><ControlTemplate.Triggers><Trigger Property="IsChecked" Value="True"><Setter TargetName="Ring" Property="Fill" Value="{StaticResource Accent}"/><Setter TargetName="Ring" Property="Stroke" Value="{StaticResource Border.Primary}"/><Setter TargetName="Dot" Property="Visibility" Value="Visible"/></Trigger><Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Ring" Property="Stroke" Value="{StaticResource AccentText}"/></Trigger><Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Ring" Property="StrokeThickness" Value="2"/><Setter TargetName="Ring" Property="Stroke" Value="{StaticResource FieldFocus}"/></Trigger><Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value="{StaticResource Opacity.Disabled}"/></Trigger></ControlTemplate.Triggers></ControlTemplate></Setter.Value></Setter>
   </Style>
   <!-- The include tick on each step: a green tick when on; a faint empty box when off. -->
-  <Style x:Key="StepTick" TargetType="CheckBox"><Setter Property="Cursor" Value="Hand"/><Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+  <!-- Compact uppercase badges: center the cap-height, compensating for the font's descender space. -->
+  <Style x:Key="StepBadgeText" TargetType="TextBlock">
+    <Setter Property="FontSize" Value="9"/><Setter Property="FontWeight" Value="SemiBold"/>
+    <Setter Property="LineHeight" Value="9"/><Setter Property="LineStackingStrategy" Value="BlockLineHeight"/>
+    <Setter Property="HorizontalAlignment" Value="Center"/><Setter Property="VerticalAlignment" Value="Center"/>
+    <Setter Property="TextAlignment" Value="Center"/>
+    <Setter Property="RenderTransform"><Setter.Value><TranslateTransform Y="-1"/></Setter.Value></Setter>
+  </Style>
+  <Style x:Key="StepTick" TargetType="CheckBox">
+    <Setter Property="Foreground" Value="{StaticResource Success}"/><Setter Property="Cursor" Value="Hand"/><Setter Property="FocusVisualStyle" Value="{x:Null}"/>
     <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="CheckBox">
-      <Border x:Name="Box" Width="18" Height="18" CornerRadius="4" Background="Transparent" BorderThickness="1" BorderBrush="{StaticResource LineStrong}" SnapsToDevicePixels="True">
-        <Path x:Name="Mark" Data="M 3.8 9.4 L 7.3 12.9 L 14.2 5.4" Stroke="{StaticResource Success}" StrokeThickness="2.1" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round" Width="18" Height="18" Visibility="Hidden"/>
-      </Border>
+      <StackPanel Orientation="Horizontal" Background="Transparent">
+        <Grid x:Name="StepResult" Width="20" Height="18" Margin="1,0,4,0" Visibility="Collapsed">
+          <Path x:Name="PassedMark" Data="M 3 9 L 7 13 L 16 4" Stroke="{TemplateBinding Foreground}" StrokeThickness="2" Visibility="Collapsed"/>
+          <StackPanel x:Name="RunningDots" Orientation="Horizontal" VerticalAlignment="Center" Visibility="Collapsed">
+            <Ellipse x:Name="Dot1" Width="4" Height="4" Fill="{TemplateBinding Foreground}" Margin="1"/>
+            <Ellipse x:Name="Dot2" Width="4" Height="4" Fill="{TemplateBinding Foreground}" Margin="1"/>
+            <Ellipse x:Name="Dot3" Width="4" Height="4" Fill="{TemplateBinding Foreground}" Margin="1"/>
+          </StackPanel>
+        </Grid>
+        <Grid Width="26" Height="20" Background="Transparent">
+          <Border x:Name="Track" Height="14" CornerRadius="7" Background="{TemplateBinding Foreground}" Opacity="0.03"/>
+          <Border x:Name="Box" Height="14" CornerRadius="7" BorderThickness="1" BorderBrush="{StaticResource LineStrong}">
+            <Ellipse x:Name="EnabledDot" Width="8" Height="8" Fill="{StaticResource Muted}" HorizontalAlignment="Left" Margin="2,0"/>
+          </Border>
+        </Grid>
+      </StackPanel>
       <ControlTemplate.Triggers>
-        <Trigger Property="IsChecked" Value="True"><Setter TargetName="Mark" Property="Visibility" Value="Visible"/><Setter TargetName="Box" Property="BorderBrush" Value="Transparent"/></Trigger>
-        <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Box" Property="BorderBrush" Value="#5B6172"/></Trigger>
+        <Trigger Property="IsChecked" Value="True"><Setter TargetName="Track" Property="Opacity" Value="0.16"/><Setter TargetName="EnabledDot" Property="HorizontalAlignment" Value="Right"/><Setter TargetName="EnabledDot" Property="Fill" Value="{Binding Foreground, RelativeSource={RelativeSource TemplatedParent}}"/></Trigger>
+        <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Track" Property="Opacity" Value="0.26"/><Setter TargetName="Box" Property="BorderBrush" Value="{Binding Foreground,RelativeSource={RelativeSource TemplatedParent}}"/></Trigger>
+        <DataTrigger Binding="{Binding Status}" Value="Passed"><Setter TargetName="StepResult" Property="Visibility" Value="Visible"/><Setter TargetName="PassedMark" Property="Visibility" Value="Visible"/></DataTrigger>
+        <DataTrigger Binding="{Binding Status}" Value="Running">
+          <Setter TargetName="StepResult" Property="Visibility" Value="Visible"/>
+          <Setter TargetName="RunningDots" Property="Visibility" Value="Visible"/>
+          <DataTrigger.EnterActions><BeginStoryboard x:Name="RunningAnimation"><Storyboard RepeatBehavior="Forever">
+            <DoubleAnimation Storyboard.TargetName="Dot1" Storyboard.TargetProperty="Opacity" From="0.25" To="1" Duration="0:0:0.4" AutoReverse="True"/>
+            <DoubleAnimation Storyboard.TargetName="Dot2" Storyboard.TargetProperty="Opacity" From="0.25" To="1" BeginTime="0:0:0.15" Duration="0:0:0.4" AutoReverse="True"/>
+            <DoubleAnimation Storyboard.TargetName="Dot3" Storyboard.TargetProperty="Opacity" From="0.25" To="1" BeginTime="0:0:0.3" Duration="0:0:0.4" AutoReverse="True"/>
+          </Storyboard></BeginStoryboard></DataTrigger.EnterActions>
+          <DataTrigger.ExitActions><RemoveStoryboard BeginStoryboardName="RunningAnimation"/></DataTrigger.ExitActions>
+        </DataTrigger>
         <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Box" Property="BorderBrush" Value="{StaticResource FieldFocus}"/></Trigger>
         <Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value="{StaticResource Opacity.Disabled}"/></Trigger>
       </ControlTemplate.Triggers>
@@ -434,7 +487,18 @@
   <Style TargetType="TabControl"><Setter Property="Background" Value="Transparent"/><Setter Property="BorderThickness" Value="0"/><Setter Property="Padding" Value="0"/>
     <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="TabControl"><DockPanel><Border DockPanel.Dock="Top" BorderBrush="{StaticResource Line}" BorderThickness="0,0,0,1" Padding="6,0"><TabPanel IsItemsHost="True"/></Border><ContentPresenter ContentSource="SelectedContent"/></DockPanel></ControlTemplate></Setter.Value></Setter>
   </Style>
-  <Style TargetType="TabItem"><Setter Property="Foreground" Value="{StaticResource Muted}"/><Setter Property="FontSize" Value="{StaticResource Size.Small}"/><Setter Property="Cursor" Value="Hand"/><Setter Property="Template"><Setter.Value><ControlTemplate TargetType="TabItem"><Border x:Name="Tab" Padding="11,7" Margin="0,0,0,-1" BorderThickness="0,0,0,2" BorderBrush="Transparent" Background="Transparent"><ContentPresenter ContentSource="Header"/></Border><ControlTemplate.Triggers><Trigger Property="IsMouseOver" Value="True"><Setter Property="Foreground" Value="{StaticResource Text}"/></Trigger><Trigger Property="IsSelected" Value="True"><Setter Property="Foreground" Value="{StaticResource Text}"/><Setter Property="FontWeight" Value="SemiBold"/><Setter TargetName="Tab" Property="BorderBrush" Value="{StaticResource Accent}"/></Trigger></ControlTemplate.Triggers></ControlTemplate></Setter.Value></Setter></Style>
+  <Style TargetType="TabItem">
+    <Setter Property="Foreground" Value="{StaticResource Muted}"/><Setter Property="FontSize" Value="12"/><Setter Property="Cursor" Value="Hand"/><Setter Property="FontWeight" Value="SemiBold"/>
+    <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="TabItem">
+      <Border x:Name="Tab" CornerRadius="7" Padding="11,6" Margin="0,2,4,4" BorderThickness="1" BorderBrush="Transparent" Background="Transparent"><ContentPresenter ContentSource="Header" RecognizesAccessKey="True"/></Border>
+      <ControlTemplate.Triggers>
+        <Trigger Property="IsMouseOver" Value="True"><Setter Property="Foreground" Value="{StaticResource Text}"/><Setter TargetName="Tab" Property="Background" Value="{StaticResource Hover}"/></Trigger>
+        <Trigger Property="IsSelected" Value="True"><Setter Property="Foreground" Value="#B8DAFF"/><Setter TargetName="Tab" Property="Background" Value="{StaticResource Selected}"/><Setter TargetName="Tab" Property="BorderBrush" Value="#324F74"/></Trigger>
+        <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Tab" Property="BorderBrush" Value="{StaticResource AccentText}"/></Trigger>
+        <Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value="0.45"/></Trigger>
+      </ControlTemplate.Triggers>
+    </ControlTemplate></Setter.Value></Setter>
+  </Style>
 
   <!-- Segmented tabs (the Studio's Steps / Variables / Run log): a recessed track with equal segments; the open tab is a
        raised tactile face (gradient, top highlight, border), the others lighten on hover. Keyboard focus shows the ring. -->
@@ -466,8 +530,8 @@
   <Style TargetType="Expander"><Setter Property="Foreground" Value="{StaticResource Text}"/>
     <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Expander">
       <DockPanel>
-        <ToggleButton DockPanel.Dock="Top" IsChecked="{Binding IsExpanded, Mode=TwoWay, RelativeSource={RelativeSource TemplatedParent}}" Cursor="Hand" FocusVisualStyle="{x:Null}">
-          <ToggleButton.Template><ControlTemplate TargetType="ToggleButton"><Border x:Name="Row" Background="Transparent" CornerRadius="4" Padding="2,4"><StackPanel Orientation="Horizontal"><Border x:Name="Chevron" Width="14" Height="14" Margin="0,0,6,0" RenderTransformOrigin=".5,.5"><Border.RenderTransform><RotateTransform/></Border.RenderTransform><ui:FluentIcon Data="{StaticResource Fi.chevron_right_20_regular}" Size="14" Foreground="{StaticResource Muted}"/></Border><ContentPresenter VerticalAlignment="Center"/></StackPanel></Border>
+        <ToggleButton DockPanel.Dock="Top" Foreground="{TemplateBinding Foreground}" IsChecked="{Binding IsExpanded, Mode=TwoWay, RelativeSource={RelativeSource TemplatedParent}}" Cursor="Hand" FocusVisualStyle="{x:Null}">
+          <ToggleButton.Template><ControlTemplate TargetType="ToggleButton"><Border x:Name="Row" Background="Transparent" CornerRadius="4" Padding="2,4"><StackPanel Orientation="Horizontal"><Border x:Name="Chevron" Width="14" Height="14" Margin="0,0,6,0" RenderTransformOrigin=".5,.5"><Border.RenderTransform><RotateTransform/></Border.RenderTransform><ui:FluentIcon Data="{StaticResource Fi.chevron_right_20_regular}" Size="14"/></Border><ContentPresenter VerticalAlignment="Center"/></StackPanel></Border>
             <ControlTemplate.Triggers><Trigger Property="IsChecked" Value="True"><Setter TargetName="Chevron" Property="RenderTransform"><Setter.Value><RotateTransform Angle="90"/></Setter.Value></Setter></Trigger><Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Row" Property="Background" Value="#0FFFFFFF"/></Trigger><Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Row" Property="Background" Value="{StaticResource Hover}"/></Trigger></ControlTemplate.Triggers></ControlTemplate></ToggleButton.Template>
           <ContentPresenter Content="{TemplateBinding Header}" TextBlock.FontWeight="SemiBold"/>
         </ToggleButton>

@@ -183,7 +183,7 @@ public sealed partial class MonitoringStepWindow : Window
 
     private void BuildAssignments()
     {
-        var panel = Section("Set variable", "One per line: name = value. Values may use {{variables}}. Names with dots group related values (report.total).");
+        var panel = Section("Set Variable", "One per line: name = value. Values may use {{variables}}. Names with dots group related values (report.total).");
         var box = new TextBox { Text = string.Join(Environment.NewLine, _step.Assign!.Select(a => a.Name + " = " + a.Value)), AcceptsReturn = true, Height = 140, FontFamily = new FontFamily("Consolas") };
         _commit.Add(() => _step.Assign = ParseAssignments(box.Text));
         panel.Children.Add(box); panel.Children.Add(VariablePickerFor(box));
@@ -245,7 +245,7 @@ public sealed partial class MonitoringStepWindow : Window
         adv.Children.Add(Field("If the element is missing", Choice([("fail", "Stop the run"), ("change", "Count it as a change (disappeared)"), ("ignore", "Skip the comparison")], c.WhenMissing, v => c.WhenMissing = v)));
         adv.Children.Add(Toggle("Save a page snapshot (MHTML) when a change is found", c.SnapshotOnChange, v => c.SnapshotOnChange = v));
         what.Children.Add(Advanced(adv));
-        var baseline = Section("Baseline and Version History");
+        var baseline = Section("Baseline And Version History");
         baseline.Children.Add(new TextBlock
         {
             TextWrapping = TextWrapping.Wrap,
@@ -260,7 +260,7 @@ public sealed partial class MonitoringStepWindow : Window
         var then = Section("Then");
         then.Children.Add(new TextBlock { Text = "When a change is found", FontWeight = FontWeights.SemiBold }); then.Children.Add(ActionEditor(c.WhenChanged));
         then.Children.Add(new TextBlock { Text = "When nothing changed", FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 8, 0, 0) }); then.Children.Add(ActionEditor(c.WhenUnchanged));
-        var alert = Section("Alert API (optional)", "Sent once per new value, after the change is recorded. Undelivered alerts are kept and retried on the next runs, with the same event ID (no duplicates).");
+        var alert = Section("Alert API (Optional)", "Sent once per new value, after the change is recorded. Undelivered alerts are kept and retried on the next runs, with the same event ID (no duplicates).");
         alert.Children.Add(OptionalTarget(c.Alert, t => c.Alert = t, isUpload: false, defaultBody: """{"event":"change_detected","workflow":"{{workflow.name}}","target":"{{change.currentValue}}","previous_value":"{{change.previousValue}}","current_value":"{{change.currentValue}}","difference":"{{change.difference}}","changed_at":"{{now}}"}"""));
         foreach (var s in new[] { target, what, baseline, then, alert }) _body.Children.Add(s);
     }
@@ -370,7 +370,7 @@ public sealed partial class MonitoringStepWindow : Window
         adv.Children.Add(Field("Maximum size per capture (MB)", Number(f.MaxBytes / 1024 / 1024, v => f.MaxBytes = (long)v * 1024 * 1024)));
         adv.Children.Add(Field("Keep versions for (days, 0 = keep)", Number(f.RetentionDays, v => f.RetentionDays = (int)v)));
         archive.Children.Add(Advanced(adv));
-        var upload = Section("API Integration (optional)", "Upload each saved file (multipart with metadata, or raw). The local copy is removed only after a confirmed upload, if you choose.");
+        var upload = Section("API Integration (Optional)", "Upload each saved file (multipart with metadata, or raw). The local copy is removed only after a confirmed upload, if you choose.");
         upload.Children.Add(OptionalTarget(f.Upload, t => f.Upload = t, isUpload: true, defaultBody: ""));
         upload.Children.Add(Toggle("Remove the local copy after a confirmed upload (Recycle Bin)", f.DeleteAfterUpload, v => f.DeleteAfterUpload = v));
         _body.Children.Add(archive); _body.Children.Add(upload);
@@ -426,7 +426,7 @@ public sealed partial class MonitoringStepWindow : Window
         adv.Children.Add(Field("Keep files for (days, 0 = keep)", Number(d.RetentionDays, v => d.RetentionDays = (int)v)));
         saving.Children.Add(Advanced(adv));
         saving.Children.Add(new TextBlock { Text = "Tip: for a report that is generated first, add 'Click Generate' and 'Wait visible' steps before this one (no fixed delays needed).", Foreground = Muted, FontSize = 11, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 6, 0, 0) });
-        var upload = Section("API Integration (optional)", "Upload the downloaded file automatically. download.filePath, fileName, size, contentType, sha256 and uploaded are available to later steps.");
+        var upload = Section("API Integration (Optional)", "Upload the downloaded file automatically. download.filePath, fileName, size, contentType, sha256 and uploaded are available to later steps.");
         upload.Children.Add(OptionalTarget(d.Upload, t => d.Upload = t, isUpload: true, defaultBody: ""));
         upload.Children.Add(Toggle("Remove the local file after a confirmed upload (Recycle Bin)", d.DeleteAfterUpload, v => d.DeleteAfterUpload = v));
         foreach (var s in new[] { target, saving, upload }) _body.Children.Add(s);
@@ -464,7 +464,7 @@ public sealed partial class MonitoringStepWindow : Window
         if (a.Task == "json") { var schema = new TextBox { Text = a.JsonSchema, AcceptsReturn = true, Height = 90, FontFamily = new FontFamily("Consolas") }; schema.TextChanged += (_, _) => a.JsonSchema = schema.Text; panel.Children.Add(Field("Structure of the result (a JSON schema object)", schema)); }
         if (a.Task is "text" or "rewrite" or "summarise" or "analysePage") panel.Children.Add(Field("Format", Choice([("plain", "Plain text"), ("markdown", "Markdown"), ("html", "HTML")], a.Format, v => a.Format = v)));
         if (a.Task == "image") panel.Children.Add(Field("Size", Choice([("1024x1024", "Square (1024 × 1024)"), ("1536x1024", "Landscape (1536 × 1024)"), ("1024x1536", "Portrait (1024 × 1536)"), ("auto", "Automatic")], a.ImageSize, v => a.ImageSize = v)));
-        var inputs = Section("What the AI receives", "Nothing from the page or your variables is sent unless chosen here. Protected variables are never sent.");
+        var inputs = Section("What The AI Receives", "Nothing from the page or your variables is sent unless chosen here. Protected variables are never sent.");
         inputs.Children.Add(Field("Variables to send as data (names, comma separated; for example fetch.text, product)", Text(string.Join(", ", a.InputVariables), v => a.InputVariables = v.Split(',').Select(x => x.Trim()).Where(x => x.Length > 0).ToList())));
         if (a.Task != "image")
             inputs.Children.Add(Field(a.Task == "document" ? "Document: the variable holding its file path (for example download.path)" : "A document to send too (optional: a variable holding a file path)", Text(a.DocumentVariable, v => a.DocumentVariable = v.Trim(), 240)));
@@ -474,7 +474,7 @@ public sealed partial class MonitoringStepWindow : Window
             inputs.Children.Add(Toggle("A screenshot of the page (needs a model that reads images)", a.IncludeScreenshot, v => a.IncludeScreenshot = v));
             if (a.IncludePageText || a.Task == "analysePage") inputs.Children.Add(Field("Leave out these regions (CSS selectors, one per line)", Lines(a.ExcludeSelectors)));
         }
-        var result = Section("Use the result");
+        var result = Section("Use The Result");
         if (a.Task == "completeForm") a.Then = "variable";
         var thenOptions = a.Task == "completeForm" ? new[] { ("variable", "Fill the form's fields on the page (nothing is submitted)") } : a.Task == "image"
             ? new[] { ("variable", "Keep the file (variables only)"), ("upload", "Upload it into a file input on the page (no file dialog)") }
@@ -591,7 +591,7 @@ public sealed partial class MonitoringStepWindow : Window
         var row = new DockPanel();
         var browse = SmallButton("Choose", () =>
         {
-            var dialog = new Microsoft.Win32.OpenFolderDialog { Title = "Save to folder" };
+            var dialog = new Microsoft.Win32.OpenFolderDialog { Title = "Save To Folder" };
             if (dialog.ShowDialog(this) == true) { set(dialog.FolderName); Build(); }
         });
         var reset = SmallButton("Use the managed folder", () => { set(""); Build(); });
@@ -615,7 +615,7 @@ public sealed partial class MonitoringStepWindow : Window
             "condition" => "Reads variables and, for element rules, the page. Sends nothing.",
             _ => "Stores values in memory for this run only. Sends nothing.",
         };
-        var panel = Section("What this step accesses");
+        var panel = Section("What This Step Accesses");
         panel.Children.Add(new TextBlock { Text = text, TextWrapping = TextWrapping.Wrap });
         return panel;
     }
@@ -707,8 +707,7 @@ public sealed partial class MonitoringStepWindow : Window
     }
     private static Expander Advanced(UIElement content)
     {
-        var header = new TextBlock { Text = "Advanced options" }; header.SetResourceReference(TextBlock.ForegroundProperty, "Text");
-        return new() { Header = header, Content = content, Margin = new Thickness(0, 6, 0, 0), IsExpanded = false };
+        return new() { Header = "Advanced options", Content = content, Margin = new Thickness(0, 6, 0, 0), IsExpanded = false };
     }
     private static Button SmallButton(string text, Action click, Thickness? margin = null)
     {

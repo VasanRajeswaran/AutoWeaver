@@ -22,9 +22,19 @@ public sealed class Workflow : ObservableModel
 {
     /// <summary>The file format. 4 (0.20.2) is always written; 1-3 still load. See docs/WORKFLOW-FILE-FORMAT.md.</summary>
     public int Version { get; set; } = Services.WorkflowStore.FileVersion;
+    [JsonIgnore] public string? FilePath { get; set; }
+    private Services.Recipes.RecipeEditLease? _recipeEdit;
+    [JsonIgnore] internal Services.Recipes.RecipeEditLease? RecipeEdit { get => _recipeEdit; set { _recipeEdit = value; PropertyChangedFor(nameof(EditorName)); } }
+    [JsonIgnore] internal string? EncryptionIdentity { get; set; }
+    [JsonIgnore] public bool IsLocked { get; set; }
+    [JsonIgnore] internal string? LibrarySource { get; set; }
+    [JsonIgnore] internal Dictionary<string, string> StorageRevisions { get; } = new(StringComparer.OrdinalIgnoreCase);
+    [JsonIgnore] public List<Services.WorkflowLayoutEntry>? LoadedLayout { get; private set; }
+    public List<Services.WorkflowLayoutEntry> Layout { get => Services.WorkflowLayout.Capture(this); set => LoadedLayout = value; }
     public string Id { get; set; } = Guid.NewGuid().ToString("N");
     private string _name = "Untitled workflow";
-    public string Name { get => _name; set => Set(ref _name, value); }
+    public string Name { get => _name; set { if (Set(ref _name, value)) PropertyChangedFor(nameof(EditorName)); } }
+    [JsonIgnore] public string EditorName => RecipeEdit is { } recipe ? Name + " · " + recipe.RecipeName : Name;
     public string StartUrl { get; set; } = "https://www.google.com/";
     public DateTimeOffset UpdatedAt { get; set; } = DateTimeOffset.UtcNow;
     private string _executionMode = "interactive", _browserProfile = "default";
@@ -529,11 +539,15 @@ public sealed class PointerPoint
 
 public sealed class ReplayOptions
 {
+    public bool UseRecipeDefault { get; set; } = true;
+    public bool IncludePreviousRecipeVersions { get; set; }
+    public Services.Recipes.RecipeRunManifest? RecipeManifest { get; set; }
     public double TargetRuntimeSeconds { get; set; }
     [JsonIgnore] public Action<string>? ErrorObserved { get; set; }
     [JsonIgnore] public Action<string>? ErrorRecovered { get; set; }
     /// <summary>A continuation after a worker restart: steps before this one were completed and are not repeated.</summary>
     public string? ResumeAtStepId { get; set; }
+    public Dictionary<string,string>? ResumeNestChoices { get; set; }
     public double Speed { get; set; } = 1;
     public int RepeatCount { get; set; } = 1;
     public bool UseWindowsCursor { get; set; } = true;

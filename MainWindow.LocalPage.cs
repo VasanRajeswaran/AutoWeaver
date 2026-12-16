@@ -7,7 +7,7 @@ public partial class MainWindow
     private async void OpenLocalPage_Click(object sender, RoutedEventArgs e)
     {
         if (_running || _engine.IsRecording) return;
-        var dialog = new OpenFileDialog { Title = "Open local test page", Filter = "Saved web pages|*.html;*.htm;*.mhtml;*.mht", CheckFileExists = true };
+        var dialog = new OpenFileDialog { Title = "Open Local Test Page", Filter = "Saved web pages|*.html;*.htm;*.mhtml;*.mht", CheckFileExists = true };
         if (dialog.ShowDialog(this) != true) return;
         await Guard(async () =>
         {

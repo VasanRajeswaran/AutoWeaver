@@ -42,7 +42,8 @@ public partial class MainWindow
                 if (part.Visibility == Visibility.Visible)
                 {
                     part.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
-                    _tabPartWidths[part] = part.DesiredSize.Width + part.Margin.Left + part.Margin.Right;
+                    // WPF includes both margins in DesiredSize.
+                    _tabPartWidths[part] = part.DesiredSize.Width;
                 }
                 return _tabPartWidths.TryGetValue(part, out var width) ? width : 0;
             }

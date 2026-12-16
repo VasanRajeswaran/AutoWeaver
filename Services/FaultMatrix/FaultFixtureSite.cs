@@ -47,7 +47,8 @@ internal sealed class FaultFixtureSite : IAsyncDisposable
             "renamed" => "<button id=\"target-v2\" class=\"submit\">Submit order</button>",
             "duplicate" => "<button id=\"target\" class=\"submit\">Submit order</button><button class=\"submit\">Submit order</button>",
             "below" => "<div style=\"height:4200px\"></div><button id=\"target\" class=\"submit\">Submit order</button>",
-            "delayed" or "late" => "",
+            "delayed" or "late" or "spa-changing" => "",
+            "frames-replaced" => "<iframe id=\"outer\" src=\"/frame-empty\" style=\"width:600px;height:300px\"></iframe>",
             "frames" => "<iframe id=\"outer\" src=\"/frame-outer\" style=\"width:600px;height:300px\"></iframe>",
             // The same page served under another origin (localhost instead of 127.0.0.1): a cross-origin frame.
             "cross-origin" => $"<iframe id=\"outer\" src=\"{Url.Replace("127.0.0.1", "localhost")}frame-inner\" style=\"width:600px;height:200px\"></iframe>",
@@ -83,6 +84,8 @@ internal sealed class FaultFixtureSite : IAsyncDisposable
             "overlay-permanent" => "document.getElementById('overlay').style.display = 'block';",
             "navaway" => "setTimeout(() => location.href = '/elsewhere', 300);",
             "zoom" => "document.documentElement.style.zoom = '1.75';",
+            "frames-replaced" => "setTimeout(()=>{const n=document.createElement('iframe');n.id='outer';n.src='/frame-outer-replaced';n.style='width:600px;height:300px';document.getElementById('outer').replaceWith(n);},500);",
+            "spa-changing" => "let phase=0;const changes=setInterval(()=>{phase++;history.replaceState({},'', '/page?mode=spa-changing&stage='+phase);document.getElementById('slot').textContent='Loading '+phase;if(phase===8){clearInterval(changes);fetch('/api/phase-ready');document.getElementById('slot').innerHTML='<button id=\"target\" class=\"submit\">Submit order</button>';wire();}},100);",
             "delayed" => "setTimeout(() => { document.getElementById('slot').innerHTML = '<button id=\"target\" class=\"submit\">Submit order</button>'; wire(); }, 2500);",
             "late" => "setTimeout(() => { document.getElementById('slot').innerHTML = '<button id=\"target\" class=\"submit\">Submit order</button>'; wire(); }, 9000);",
             "errors" => "setInterval(() => { try { null.f(); } catch (e) {} ; setTimeout(() => { throw new Error('widget failed to render'); }, 0); }, 500); document.querySelectorAll('.submit').forEach(b => b.addEventListener('click', () => setTimeout(() => { throw new Error('checkout widget failed after submit'); }, 0)));",
@@ -212,6 +215,9 @@ internal sealed class FaultFixtureSite : IAsyncDisposable
                     break;
                 case "/second": await Send(200, "text/html; charset=utf-8", "<!doctype html><html><head><title>Second</title></head><body><h1 id=\"second\">Second page</h1><a id=\"back-link\" href=\"/page?mode=normal\">Back to checkout</a></body></html>"); break;
                 case "/elsewhere": await Send(200, "text/html; charset=utf-8", "<!doctype html><html><head><title>Elsewhere</title></head><body><h1>Somewhere else</h1></body></html>"); break;
+                case "/frame-empty": await Send(200,"text/html","<!doctype html><body>Loading frame</body>");break;
+                case "/frame-outer-replaced": await Send(200,"text/html","<!doctype html><body><iframe id=inner src='/frame-empty' style='width:500px;height:200px'></iframe><script>setTimeout(()=>{const n=document.createElement('iframe');n.id='inner';n.src='/frame-inner?replaced=1';n.style='width:500px;height:200px';document.getElementById('inner').replaceWith(n);},500);</script></body>");break;
+                case "/api/phase-ready": await Send(200,"text/plain","ready");break;
                 case "/frame-outer": await Send(200, "text/html; charset=utf-8", "<!doctype html><html><body><p>Outer frame</p><iframe id=\"inner\" src=\"/frame-inner\" style=\"width:500px;height:200px\"></iframe></body></html>"); break;
                 case "/frame-inner":
                     await Send(200, "text/html; charset=utf-8", "<!doctype html><html><body><button id=\"target\">Submit order</button><div id=\"status\">Ready</div><script>document.getElementById('target').onclick = () => fetch('/api/submit', { method: 'POST' }).then(r => r.json()).then(j => document.getElementById('status').textContent = 'Order submitted #' + j.n);</script></body></html>");

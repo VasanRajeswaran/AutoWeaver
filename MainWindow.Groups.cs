@@ -24,13 +24,18 @@ public sealed class IsSetConverter : IValueConverter
 /// </summary>
 public partial class MainWindow
 {
-    private void ObserveGroup(StepGroup group) => group.PropertyChanged += (_, args) =>
+    private void ObserveGroup(StepGroup group)
     {
+        if (_observedGroups.Add(group)) group.PropertyChanged += ObservedGroupChanged;
+    }
+    private void ObservedGroupChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs args)
+    {
+        if (_closing || sender is not StepGroup group || !_workflow.Groups.Contains(group)) return;
         // Folding is a view preference, not a change to the workflow: kept in the file without making it unsaved (format 4).
         if (args.PropertyName != nameof(StepGroup.Collapsed)) _dirty = true;
         else QueueViewStateSave();
         RefreshGroups();
-    };
+    }
     private void ObserveGroups(Workflow workflow) { foreach (var group in workflow.Groups) ObserveGroup(group); }
 
     private bool _groupsRefreshQueued;

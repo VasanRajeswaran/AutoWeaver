@@ -33,6 +33,7 @@ public partial class MainWindow
         private readonly Task _accept;
         public string Url { get; }
         public readonly ConcurrentQueue<(DateTime At, string Button)> Hits = new();
+        public readonly ConcurrentQueue<string> ReportStatuses = new();
         public void Reset() { while (Hits.TryDequeue(out _)) { } }
         public string Order => string.Join(" ", Hits.Select(h => h.Button));
 
@@ -79,6 +80,17 @@ public partial class MainWindow
                 var body = "ok"; var type = "text/plain";
                 if (target.StartsWith("/hit?b=", StringComparison.Ordinal)) Hits.Enqueue((DateTime.UtcNow, target[7..]));
                 else if (target.StartsWith("/page", StringComparison.Ordinal)) { body = Page; type = "text/html; charset=utf-8"; }
+                else if (target.StartsWith("/api.php", StringComparison.Ordinal))
+                {
+                    var lengthHeader=head.ToString().Split("\r\n").First(h=>h.StartsWith("Content-Length:",StringComparison.OrdinalIgnoreCase));
+                    var length=int.Parse(lengthHeader.Split(':')[1].Trim());
+                    if(length is <1 or >1048576)throw new IOException("Invalid fixture report size");
+                    var payload=new byte[length];await stream.ReadExactlyAsync(payload,_stop.Token);
+                    var text=Encoding.UTF8.GetString(payload);
+                    using var data=System.Text.Json.JsonDocument.Parse(text[text.IndexOf('{')..(text.LastIndexOf('}')+1)]);
+                    if(data.RootElement.TryGetProperty("status",out var status))ReportStatuses.Enqueue(status.GetString()??"");
+                    body=System.Text.Json.JsonSerializer.Serialize(new {ok=true,job_id=data.RootElement.GetProperty("job_id").GetString(),screenshots=0});type="application/json";
+                }
                 var bytes = Encoding.UTF8.GetBytes(body);
                 var header = Encoding.ASCII.GetBytes($"HTTP/1.1 200 OK\r\nContent-Type: {type}\r\nContent-Length: {bytes.Length}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n");
                 await stream.WriteAsync(header, _stop.Token); await stream.WriteAsync(bytes, _stop.Token);
@@ -132,10 +144,57 @@ public partial class MainWindow
             {
                 site.Reset();
                 flow.NetworkProfileId = direct.Id;
+                window._store.Save(flow); // User-owned file fixture; Save no longer opens a modal Save As dialog.
                 window.SetWorkflow(flow);
                 await Until(() => list.Items.Count == flow.Steps.Count, 5000);
                 Click(window.RunButton);   // the Studio's Run button: RunAsync, the run copy, the connection, the engine
                 await Until(() => window._running, 10000);
+            }
+
+            if (Scenario("remote-stop"))
+            {
+                var reportField=typeof(BrowserAutomation).GetField("_reportRuns",System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic)!;
+                var oldReportRuns=(bool)reportField.GetValue(engine)!;var oldSuppressed=JobReporting.Suppressed;
+                try
+                {
+                    reportField.SetValue(engine,true);JobReporting.Suppressed=false;
+                    JobReporting.Save(true,new Uri(page).GetLeftPart(UriPartial.Authority)+"/api.php","fixture-key",JobReportSettings.NoRuns,false,false);
+                    var waiting=new WorkflowStep {Kind="wait",Label="Waiting for remote stop",DelayMs=60000};
+                    var never=Press("b1","Must not execute after stop");
+                    var stopFlow=new Workflow {Name="Remote stop fixture",StartUrl=page,Steps=new(){waiting,never}};
+                    await StartAsync(stopFlow);
+                    var started=await Until(()=>waiting.Status=="Running",15000);
+                    engine.Pause();
+                    var wasPaused=engine.IsPaused;
+                    var queueStore=new BackgroundJobStore();
+                    var active=RemoteRunControl.Active(queueStore.RootDirectory).Single(r=>r.WorkflowName==stopFlow.Name);
+                    var command=System.Text.Json.JsonSerializer.SerializeToElement(new {id=Guid.NewGuid().ToString("N"),agent_id="fixture",operation="stop_run",job_id=active.ReportId,expires_at=DateTimeOffset.UtcNow.AddMinutes(1)});
+                    RemoteScheduler.Apply(queueStore,window._store,command,"fixture");
+                    var ended=await Until(()=>!window._running,15000);
+                    Result("Remote stop ends a paused Studio run and prevents its next action",started&&wasPaused&&ended&&!window._lastRunSucceeded&&never.Status!="Passed"&&site.Order=="",
+                        $"started {started}; paused {wasPaused}; ended {ended}; next status {never.Status}; actions [{site.Order}]");
+                    Result("Ended Studio execution removes its remote-control registration",!RemoteRunControl.Active(queueStore.RootDirectory).Any(r=>r.ReportId==active.ReportId),"report ID is no longer active");
+                    var reported=await Until(()=>site.ReportStatuses.Contains("cancelled"),5000);
+                    Result("Remote Studio stop delivers a final cancelled report",reported,"local report endpoint received cancelled status");
+                }
+                finally {reportField.SetValue(engine,oldReportRuns);JobReporting.Suppressed=oldSuppressed;}
+            }
+            if (Scenario("settings"))
+            {
+                var firstWait = new WorkflowStep { Kind = "wait", Label = "First wait", DelayMs = 3000 };
+                var secondWait = new WorkflowStep { Kind = "wait", Label = "Second wait", DelayMs = 1500 };
+                var settingsFlow = new Workflow { Name = "Live settings", StartUrl = page, Steps = new() { firstWait, secondWait } };
+                await StartAsync(settingsFlow);
+                var started = await Until(() => firstWait.Status == "Running", 15000);
+                settingsFlow.NaturalScrolling = true;
+                settingsFlow.ConsolePolicy = new() { Default = "warn" };
+                window._dirty = true;
+                var nextStarted = await Until(() => secondWait.Status == "Running", 15000);
+                var copied = window._editingRun is { NaturalScrolling: true, ConsolePolicy.Default: "warn" };
+                var finished = await Until(() => !window._running, 15000);
+                Result("Workflow-level settings reach the run at an unchanged-order step boundary",
+                    started && nextStarted && copied && finished && window._lastRunSucceeded,
+                    $"started {started}; next {nextStarted}; copied {copied}; finished {finished}");
             }
 
             // ------------------------------------------------ 1. the pending-step loop (no conditions)
@@ -272,7 +331,7 @@ public partial class MainWindow
                 await Task.Delay(500);
                 var order = site.Order;
                 Result("Moving a step while the run goes (not paused) works at once in the editor (0.20.6)", waitRunning && upEnabledWhileRunning && movedWhileRunning, $"wait running {waitRunning}; toolbar Move up enabled {upEnabledWhileRunning}; moved {movedWhileRunning}");
-                Result("Resume asks for a {{variable}} added while paused; Cancel keeps the run paused (nothing more runs)", paused && stillPaused && prompts.Count == 2 && prompts[0] == "word|Resume|New runtime variables",
+                Result("Resume asks for a {{variable}} added while paused; Cancel keeps the run paused (nothing more runs)", paused && stillPaused && prompts.Count == 2 && prompts[0] == "word|Resume|New Runtime Variables",
                     $"paused {paused}; after Cancel still paused {stillPaused}; prompts: {string.Join(" / ", prompts)}");
                 Result("Paused moves and additions by identity: the moved completed step never runs again, the moved upcoming step runs, the step added between done steps waits, the new variable's value is used",
                     finished && window._lastRunSucceeded && order == "b1 b2 b4 send-pear b3" && type.Value == "{{word}}" && behind.Status != "Passed",

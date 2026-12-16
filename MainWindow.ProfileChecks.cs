@@ -94,9 +94,12 @@ public partial class MainWindow
             probe.Start(); t.Restart();
             var json = JsonSerializer.Serialize(flow); var copy = JsonSerializer.Deserialize<Workflow>(json)!;
             Line($"METRIC · A. {count}-step workflow · serialise + read back · {t.ElapsedMilliseconds} ms · {json.Length / 1024} KB");
+            var previous = new WeakReference(flow);
             window.SetWorkflow(new Workflow { Name = "empty" }); await Idle(); probe.Stop();
-            Line($"METRIC · A. {count}-step workflow · retained memory while open → after closing it · {(Retained() - before) / 1048576.0:0.0} MB after close (should be ~0) · {Resources()}");
-            GC.KeepAlive(copy);
+            // Do not count the benchmark's own serialisation and source/copy as retained UI state.
+            flow=null!; copy=null; json=null!;
+            Line($"METRIC · A. {count}-step workflow · retained memory while open → after closing it · {(Retained() - before) / 1048576.0:0.0} MB net managed change after close · previous document alive {previous.IsAlive} · {Resources()}");
+
         }
 
         // ---- B. A flood of run-log lines with the Run log open (a long run) and closed.
@@ -107,8 +110,31 @@ public partial class MainWindow
             probe.Start(); var t = Stopwatch.StartNew();
             for (var i = 0; i < 20000; i++) { window.Log($"Step {i % 400 + 1} 'Click Submit' passed in {i % 97} ms · https://example.test/page/{i}"); if (i % 500 == 0) await Task.Yield(); }
             await Idle();
+            if (visible && (window._pendingLog.Count!=0 || window._pendingCharacters!=0 ||
+                window.LogBox.Document.Blocks.Count>LogMaxLines ||
+                !new System.Windows.Documents.TextRange(window.LogBox.Document.ContentStart,window.LogBox.Document.ContentEnd).Text.Contains("/page/19999")))
+                throw new InvalidOperationException("The visible run log did not drain through the final message.");
+            if (!visible && (window._pendingLog.Count>LogMaxLines || window._pendingCharacters>LogLimit))
+                throw new InvalidOperationException("The hidden log exceeded its retention limit.");
             Line($"METRIC · B. run log · 20,000 lines, log tab {(visible ? "open" : "closed")} · {t.ElapsedMilliseconds} ms ({t.Elapsed.TotalMilliseconds * 1000 / 20000:0} µs/line) · {probe.Stop()} · paragraphs kept {window.LogBox.Document.Blocks.Count} · {Resources()}");
         }
+        window.SideTabs.SelectedItem = window.LogTab;
+        await Idle();
+        window.ClearLog_Click(window,new RoutedEventArgs());
+        var longText=string.Concat(Enumerable.Repeat("1234 ",1000));
+        for(int i=0;i<60;i++)
+        {
+            window.Log(longText+"item-"+i);
+            window.FlushLog();
+        }
+        await Idle();
+        var displayed=new System.Windows.Documents.TextRange(window.LogBox.Document.ContentStart,window.LogBox.Document.ContentEnd).Text;
+        if(window._renderedCharacters>RenderedLogLimit || displayed.Contains("item-0") || !displayed.Contains("item-59") ||
+            window.LogBox.Document.Blocks.Count!=window._renderedLengths.Count || window.LogBox.Document.Blocks.LastBlock is not System.Windows.Documents.Paragraph { Inlines.Count: 1 })
+            throw new InvalidOperationException("Long messages overflowed the displayed run log or lost the last line.");
+        Line($"PASS · Displayed run log bounded at {window._renderedCharacters} characters for 60 long token-heavy messages.");
+        window.ClearLog_Click(window,new RoutedEventArgs());
+        if(window._renderedLengths.Count!=0 || window._renderedCharacters!=0) throw new InvalidOperationException("Log clear left stale accounting.");
         window.SideTabs.SelectedItem = window.SideTabs.Items[0];
 
         // ---- C. AI Mode: a long streamed answer, a long conversation, and resizing the panel.

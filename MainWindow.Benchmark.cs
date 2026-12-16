@@ -14,6 +14,7 @@ public partial class MainWindow
 {
     internal static async Task RunUiBenchmarkAsync(string file)
     {
+        if (!TestIsolation.Active) throw new InvalidOperationException("Benchmark isolation required.");
         var lines = new List<string>();
         void Line(string s) { lines.Add(s); File.WriteAllLines(file, lines); }
         var process = Process.GetCurrentProcess();

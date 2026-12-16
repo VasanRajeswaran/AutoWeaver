@@ -1,0 +1,43 @@
+AutoWeaver 0.23.6 - whole-page recipe matching
+8 December 2026
+
+Implementation
+Both Studio/WebView2 and Background/Playwright use the same read-only page inventory and recovery coordinator. Recovery inventories the entire current document and open shadow roots, including off-screen interactive controls, associated labels, native inputs, ARIA controls, form/question groups and scroll containers. It compares recorded page action sequences using the existing semantic target matcher and live DOM identities. It does not guess new answers or combine arbitrary actions from unrelated questions.
+
+The adaptive page index uses recorded navigation/document boundaries, rather than editor display groups. Mixed legacy/new metadata and changing session query values no longer split an actual page into a matching tail. The selected sequence begins at the recorded page boundary, except for an already executed prefix that can be reconciled against fresh evidence. Completed submissions and retained API responses are not repeated merely to switch recipes.
+
+Replacement-page candidates must cover unanswered native or ARIA-declared required/invalid controls. Coverage is scoped to the participating forms only when all bound interactive actions belong to explicit forms. Global or unowned actions keep strict coverage. Explicit side repairs remain partial sequences with their existing exact page signature and parent-return rules. Missing or ambiguous evidence refuses a switch.
+
+The inventory is checked again before committing and immediately before the first continued action. The page can change between discovery, screenshots, delays and execution; discovery alone does not authorize a later click. Ordinary workflow observation remains lightweight. Full inventory is used for recovery and revalidation. Browser helper code is installed once per document and invoked with data parameters; every invocation reads fresh DOM evidence. There is no DOM/result cache.
+
+Privacy and bounds
+The inventory contains control names/roles/context, never input values or API response values. It is ephemeral and is not saved to the workflow or Jobs reports. Matching does not call validation methods that fire invalid events.
+The census has explicit bounds: 20,000 visited elements, 4,096 collected entries and a periodically checked 500 ms scan budget. An incomplete inventory cannot authorize adaptive playback. This budget is cooperative, not a hard browser execution deadline.
+
+Coverage limits
+Visible frames are counted and reported, but automatic adaptive entry into iframe/popup contexts is not newly implemented. Normal recorded frame playback is unchanged. Closed shadow roots, canvas-only controls and virtualized controls absent from the DOM cannot be inferred. Undeclared JavaScript-only business validation is not guaranteed by required-field coverage. Historical recipe eligibility still follows the workflow/scheduler settings.
+
+Verification
+Final release regression and memory results are recorded alongside this document in Verification. Browser tests use local fixture pages, including mixed legacy page boundaries, omitted required fields, custom ARIA radio controls, unrelated forms, retained API values, side-recipe returns, ambiguous candidates and DOM changes at the action boundary. No live website submission or Jobs deployment is part of these checks.
+
+Endurance provenance
+The completed 0.23.5 lifecycle test exercised 4,500 cycles over 153.8 minutes (157.1 minutes total process wall time); all 14 cases passed. The lifecycle subsystem is unchanged in this release. This is not a claim of a multi-hour 0.23.6 inventory playback run. Earlier interrupted runs were incomplete after the user-confirmed PC/session interruption. The restarted results are preserved separately.
+
+Packaging
+Windows x64 self-contained .NET release directory. No ZIP, automatic deployment, workflow rewrite or UI redesign. Existing user/Claude edits were retained.
+
+Completed release checks
+The exact delivery assembly passed 94 inventory/probe assertions, 67 recovery assertions, 123 playback assertions, 240 step fault-matrix cases, 80 storage assertions and 28 remote scheduler assertions: 632 total. All six processes exited 0. The final assembly also passed 100 dense-catalog matches and fresh action-boundary checks per engine, with no owned browser processes left. Its source manifest was checked after testing: no source changes occurred.
+
+The reusable-reader candidate passed 600 dense-catalog matches per engine (5,000 recipes, 12 anchors each). Studio median 763.1 ms, maximum 1,303.6 ms; Background median 786.0 ms, maximum 883.6 ms. Both completed without extending the 20-second recovery deadline. This candidate predates the final required-form scoping and empty-required-group changes; exact-release browser tests cover those changes. The final assembly was additionally tested for 100 memory rounds per engine. Some local suites ran concurrently, so elapsed-time comparisons are indicative rather than controlled benchmarks.
+
+Memory findings
+In the 600-round reusable-reader stress test, browser-child private memory peaked at 1,943.6 MiB in Studio and 2,725.8 MiB in Background. Host peaks were 291.5 and 285.1 MiB. After 30 seconds idle, browser-child memory was 1,104.0 and 1,456.8 MiB; diagnostic browser GC reduced it to 213.4 and 553.0 MiB. Diagnostic GC is test-only and is not inserted into normal playback. These results show substantial transient allocation and retained browser capacity; they do not establish a strict memory ceiling or prove the absence of every leak.
+Installing page-reader code once reduced the observed Studio peak compared with the first direct-script inventory measurement (2,344.8 MiB), but did not consistently lower Background peak memory. No universal peak-memory reduction is claimed. Large catalogs still require adequate RAM. The comparison file includes all three runs, including the pre-inventory baseline.
+
+Adversarial checks
+Copied-source mutations that restored display-based page splitting, removed required-control coverage, ignored inventory changes or removed ARIA coverage were all caught by regression tests. Mutations were restored in their isolated copies; production was not mutated. Final storage and remote-control checks include existing version handling and stop-command delivery/duplicate handling.
+
+Build identity
+AutoWeaver.dll SHA-256: f6af7725e34bb5340df5d9200b5d1e577fa2545927185b0aad1f8ef04f4d0a03
+Build output includes existing compiler warnings; no compilation errors. A repository-wide whitespace check also reports pre-existing extra blank lines in App.xaml.cs and Services/UiLayoutChecks.cs, left untouched to preserve unrelated edits.

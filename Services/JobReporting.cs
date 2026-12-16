@@ -29,7 +29,13 @@ public sealed record JobReportSettings(bool Enabled = false, string Endpoint = "
 public sealed record JobReport(string Id, string Name, int Iteration, DateTimeOffset Started, DateTimeOffset Finished,
     string Status, string Endpoint, byte[] Screenshot, string CaptureError, JobRunMetadata? Metadata = null, string Action = "finish", JobStepCapture? Capture = null,
     string? Screenshots = null, string? ScreenshotPolicy = null);
-public sealed record JobStepCapture(string Id, int Number, string Label, string Kind, string Phase, DateTimeOffset At);
+public sealed record JobStepCapture(string Id, int Number, string Label, string Kind, string Phase, DateTimeOffset At)
+{
+    public string? RecipeId { get; init; }
+    public string? RecipeRevision { get; init; }
+    public string? RecipeName { get; init; }
+    public string? StepId { get; init; }
+}
 public sealed record JobRunMetadata
 {
     public string Comments { get; init; } = "";
@@ -64,6 +70,10 @@ public sealed record JobRunMetadata
 /// <summary>One step of a reported run. Number is the step's position in the workflow's step list.</summary>
 public sealed record JobStepResult(int Run, int Number, string Label, string Action, string Status, double? Seconds = null, string? Error = null)
 {
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] public string? RecipeId { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] public string? RecipeRevision { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] public string? RecipeName { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] public string? StepId { get; init; }
     public static double Elapsed(DateTimeOffset started) => Math.Round((DateTimeOffset.UtcNow - started).TotalSeconds, 2);
     public static string? Trim(string? error) => error is { Length: > 2000 } ? error[..2000] + "…" : error;
 }
@@ -94,6 +104,9 @@ public static class JobReporting
     public static string Root { get; internal set; } = Path.Combine(AutoWeaver.Services.AppPaths.DataRoot, "JobReports");
     private static readonly byte[] Entropy = Encoding.UTF8.GetBytes("AutoWeaver.JobReports.v1");
     private static readonly SemaphoreSlim UploadGate = new(1, 1);
+    internal static TimeSpan? CaptureTimeoutForChecks;
+    internal static TimeSpan? UploadTimeoutForChecks;
+    private static TimeSpan CaptureTimeout => TestIsolation.Active && CaptureTimeoutForChecks is { } timeout ? timeout : TimeSpan.FromSeconds(10);
     public static string LastStatus { get; private set; } = "Reports have not been uploaded yet.";
     public static JobReportSettings Load() => File.Exists(Path.Combine(Root, "settings.json"))
         ? JsonSerializer.Deserialize<JobReportSettings>(File.ReadAllText(Path.Combine(Root, "settings.json"))) ?? new() : new();
@@ -193,7 +206,8 @@ public static class JobReporting
             byte[] screenshot = []; var error = "";
             if (settings.ScreenshotsForThisRun)
             {
-                try { screenshot = await capture(); if (screenshot.Length > 20 * 1024 * 1024) throw new InvalidDataException(); }
+                try { screenshot = await capture().WaitAsync(CaptureTimeout); if (screenshot.Length > 20 * 1024 * 1024) throw new InvalidDataException(); }
+                catch (TimeoutException) { screenshot = []; error = "Browser screenshot capture timed out; run details were retained."; }
                 catch { screenshot = []; error = "Browser screenshot was unavailable."; }
             }
             var report = new JobReport(runId ?? Guid.NewGuid().ToString("N"), name, iteration, started, finished, status, settings.Endpoint, screenshot, error, metadata,
@@ -207,15 +221,17 @@ public static class JobReporting
     }
     public static async Task CaptureStepAsync(JobReportSettings? settings, string? runId, string name, int iteration,
         DateTimeOffset started, int number, string label, string kind, string phase, Func<Task<byte[]>> capture,
-        CancellationToken token)
+        CancellationToken token, Recipes.RecipeRunVersion? recipe = null, string? stepId = null)
     {
         if (settings == null || runId == null || !settings.ScreenshotsForThisRun) return;
         token.ThrowIfCancellationRequested();
         try
         {
-            var evidence = new JobStepCapture(Guid.NewGuid().ToString("N"), number, label, kind, phase, DateTimeOffset.UtcNow);
+            var evidence = new JobStepCapture(Guid.NewGuid().ToString("N"), number, label, kind, phase, DateTimeOffset.UtcNow)
+            { RecipeId = recipe?.RecipeId, RecipeRevision = recipe?.RevisionId, RecipeName = recipe?.Name, StepId = stepId };
             byte[] png = []; var error = "";
-            try { png = await capture().WaitAsync(token); if (png.Length > 20 * 1024 * 1024) throw new InvalidDataException(); }
+            try { png = await capture().WaitAsync(CaptureTimeout, token); if (png.Length > 20 * 1024 * 1024) throw new InvalidDataException(); }
+            catch (TimeoutException) { png = []; error = "Step screenshot capture timed out; step details were retained."; }
             catch (Exception) when (!token.IsCancellationRequested) { png = []; error = "Step screenshot unavailable."; }
             var report = new JobReport(runId, name, iteration, started, evidence.At, "running", settings.Endpoint, png, error, Action: "checkpoint", Capture: evidence);
             Directory.CreateDirectory(Root);
@@ -309,16 +325,30 @@ public static class JobReporting
                     // The lock file removes itself when released, so no .lock files are left behind.
                     using var lease = new FileStream(path + ".lock", FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None, 1, FileOptions.DeleteOnClose);
                     if (!File.Exists(path)) continue;
-                    var report = JsonSerializer.Deserialize<JobReport>(ProtectedData.Unprotect(File.ReadAllBytes(path), Entropy, DataProtectionScope.CurrentUser))!;
+                    JobReport report;
+                    try
+                    {
+                        report = JsonSerializer.Deserialize<JobReport>(ProtectedData.Unprotect(File.ReadAllBytes(path), Entropy, DataProtectionScope.CurrentUser))
+                            ?? throw new JsonException("Missing queued report.");
+                        if (string.IsNullOrWhiteSpace(report.Id) || report.Screenshot == null || string.IsNullOrWhiteSpace(report.Endpoint))
+                            throw new JsonException("Incomplete queued report.");
+                    }
+                    catch (Exception ex) when (ex is CryptographicException or JsonException)
+                    {
+                        // Preserve unreadable bytes for recovery without blocking every later job's report.
+                        File.Move(path, path + ".unreadable-" + Guid.NewGuid().ToString("N"));
+                        LastStatus = "An unreadable report was preserved in the reports folder; other uploads will continue.";
+                        continue;
+                    }
                     if (report.Endpoint != settings.Endpoint) { LastStatus = "A queued report belongs to a different endpoint; it was not sent."; continue; }
                     using var form = new MultipartFormDataContent();
                     var steps = report.Metadata?.Steps ?? [];
                     var data = JsonSerializer.SerializeToNode(new { job_id = report.Id, name = report.Name, started_at = report.Started.ToString("O"),
-                        capture = report.Capture == null ? null : new { id = report.Capture.Id, number = report.Capture.Number, label = report.Capture.Label, kind = report.Capture.Kind, phase = report.Capture.Phase, at = report.Capture.At.ToString("O") },
+                        capture = report.Capture == null ? null : new { id = report.Capture.Id, number = report.Capture.Number, label = report.Capture.Label, kind = report.Capture.Kind, phase = report.Capture.Phase, at = report.Capture.At.ToString("O"), recipe_id = report.Capture.RecipeId, recipe_revision = report.Capture.RecipeRevision, recipe_name = report.Capture.RecipeName, step_id = report.Capture.StepId },
                         finished_at = report.Action != "finish" ? null : report.Finished.ToString("O"), status = report.Status, ip = report.Metadata?.PublicIp, user_agent = report.Metadata?.UserAgent,
                         run_log = string.IsNullOrEmpty(report.Metadata?.RunLog) ? null : report.Metadata.RunLog,
                         error = report.Action == "start" || report.Status == "success" ? null : report.Metadata?.Error,
-                        steps = steps.Count == 0 ? null : steps.Select(s => new { run = s.Run, number = s.Number, label = s.Label, action = s.Action, status = s.Status, seconds = s.Seconds, error = s.Error }),
+                        steps = steps.Count == 0 ? null : steps.Select(s => new { run = s.Run, number = s.Number, label = s.Label, action = s.Action, status = s.Status, seconds = s.Seconds, error = s.Error, recipe_id = s.RecipeId, recipe_revision = s.RecipeRevision, recipe_name = s.RecipeName, step_id = s.StepId }),
                         details = new { comments = report.Metadata?.Comments, iteration = report.Iteration, screenshot_note = report.CaptureError,
                             screenshots = report.Screenshots, screenshot_policy = report.ScreenshotPolicy,
                             vpn_profile = report.Metadata?.VpnProfile, vpn_endpoint = report.Metadata?.VpnEndpoint,
@@ -338,11 +368,13 @@ public static class JobReporting
                     if (report.Screenshot.Length > 0) { var img = new ByteArrayContent(report.Screenshot); img.Headers.ContentType = new("image/png"); form.Add(img, "screenshot", "browser.png"); }
                     using var request = new HttpRequestMessage(HttpMethod.Post, settings.Endpoint + "?action=" + (report.Action is "start" or "checkpoint" ? report.Action : "finish")) { Content = form };
                     request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", key);
-                    using var response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, token);
+                    using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
+                    deadline.CancelAfter(TestIsolation.Active && UploadTimeoutForChecks is { } timeout ? timeout : TimeSpan.FromSeconds(30));
+                    using var response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, deadline.Token);
                     ServerCallLog.Write(report.Action is "start" or "checkpoint" ? report.Action : "finish", report.Id, (int)response.StatusCode);
                     if (!response.IsSuccessStatusCode) { LastStatus = $"Report upload returned HTTP {(int)response.StatusCode}; report remains queued."; break; }
-                    await response.Content.LoadIntoBufferAsync(65536, token);
-                    using var ack = JsonDocument.Parse(await response.Content.ReadAsStringAsync(token));
+                    await response.Content.LoadIntoBufferAsync(65536, deadline.Token);
+                    using var ack = JsonDocument.Parse(await response.Content.ReadAsStringAsync(deadline.Token));
                     var root = ack.RootElement;
                     if (!root.TryGetProperty("ok", out var ok) || ok.ValueKind != JsonValueKind.True
                         || !root.TryGetProperty("job_id", out var id) || id.GetString() != report.Id

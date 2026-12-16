@@ -29,20 +29,26 @@ public partial class MainWindow
     private WorkflowStep? TopVisibleStep()
     {
         if (!StepsList.IsLoaded || StepsList.ActualHeight <= 0) return null;
-        foreach (var step in _workflow.Steps)
+        // Only realized containers can be visible. Their visual order may differ
+        // from item order after recycling, so select by position.
+        var host = Descendants<Panel>(StepsList).FirstOrDefault(panel => panel.IsItemsHost);
+        if (host == null) return null;
+        WorkflowStep? first = null;
+        double firstY = StepsList.ActualHeight;
+        foreach (var child in host.Children)
         {
-            if (StepsList.ItemContainerGenerator.ContainerFromItem(step) is not FrameworkElement row || !row.IsVisible || row.ActualHeight <= 0) continue;
-            var bottom = row.TranslatePoint(new Point(0, row.ActualHeight), StepsList).Y;
-            if (bottom > 1) return step;
+            if (child is not ListBoxItem { IsVisible: true, ActualHeight: > 0, Content: WorkflowStep step } row) continue;
+            var y = row.TranslatePoint(new Point(), StepsList).Y;
+            if (y < firstY && y + row.ActualHeight > 1) { firstY = y; first = step; }
         }
-        return null;
+        return first;
     }
 
     /// <summary>Writes the view state of a saved, unchanged workflow to its file. Edited workflows are saved in full elsewhere.</summary>
     private void PersistViewState()
     {
         _viewStateTimer?.Stop();
-        if (RunSelfTestOnLoad || _dirty || _workflow.Steps.Count == 0) return;
+        if (RunSelfTestOnLoad || _dirty || _workflow.Steps.Count == 0 || _workflow.FilePath == null || _workflow.RecipeEdit != null) return;
         try { CaptureEditorState(); _store.SaveViewState(_workflow); }
         catch (Exception ex) when (ex is System.IO.IOException or UnauthorizedAccessException or System.IO.InvalidDataException) { /* view state is a convenience */ }
     }
@@ -73,15 +79,15 @@ public partial class MainWindow
         var top = editor.TopStepId is { } topId ? byId.GetValueOrDefault(topId) : null;
         Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Loaded, () =>
         {
-            if (!ReferenceEquals(_workflow, workflow)) return;
+            if (_closing || !ReferenceEquals(_workflow, workflow) || workflow.Steps.Count == 0) return;
             // Scrolled to the end first, so bringing the saved top row into view puts it at the top of the list.
-            if (top is { GroupHidden: false })
+            if (top is { GroupHidden: false } && workflow.Steps.Contains(top))
             {
                 StepsList.ScrollIntoView(workflow.Steps[^1]);
                 StepsList.UpdateLayout();
-                StepsList.ScrollIntoView(top);
+                if (ReferenceEquals(_workflow, workflow) && workflow.Steps.Contains(top)) StepsList.ScrollIntoView(top);
             }
-            else if (selected.Count > 0) StepsList.ScrollIntoView(selected[0]);
+            else if (selected.Count > 0 && workflow.Steps.Contains(selected[0])) StepsList.ScrollIntoView(selected[0]);
         });
     }
 

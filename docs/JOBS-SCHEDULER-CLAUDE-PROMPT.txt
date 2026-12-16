@@ -1,0 +1,103 @@
+Implement remote scheduler management in my existing AutoWeaver Jobs PHP application (local code: C:\Users\Vasan\jobs; deployed under https://shelflogic.org/saturn/jobs/).
+
+The desktop app now implements the protocol below. Follow it exactly. Keep the existing design, reporting endpoints, authentication, screenshots, step timeline, force-run actions and existing data. This is an extension of the SAME configured reporting endpoint (normally api.php) and SAME API key. Do not introduce another endpoint setting in the app or another key. Do not contact the production endpoint or send real alerts while testing.
+
+1. CONNECTION AND OWNERSHIP
+Add POST api.php?action=scheduler_sync, application/json, Authorization: Bearer <existing reporting key>. Use the existing secure key validation. The app polls approximately every 15 seconds while the worker or Studio is running. A server alone cannot start a Windows machine or stopped application. Display last-seen/offline state. Never report a command as applied merely because the dashboard queued it.
+
+Each installation identifies itself by a persistent agent_id. Target ALL commands to that exact agent_id. Support multiple devices sharing a reporting key without mixing schedules or commands. Device/workflow IDs are opaque strings; preserve their spelling. The app owns validation, planning and execution; the server mirrors its snapshots and queues requested changes. Do not synthesize execution history or calculate run plans that override app plans.
+
+2. SYNC REQUEST
+The app sends this JSON shape (outer keys snake_case; schedule settings and runtime model properties PascalCase):
+{
+ "protocol_version":1,
+ "agent_id":"persistent installation ID",
+ "app_version":"0.21.1.0",
+ "time_zone":"GMT Standard Time",
+ "generated_at":"ISO8601 UTC timestamp",
+ "default_settings":{COMPLETE SETTINGS TEMPLATE},
+ "workflows":[{"id":"workflow GUID","name":"filename without extension"}],
+ "schedules":[{
+   "id":"schedule GUID","workflow_name":"name","version":"opaque SHA256 token",
+   "settings":{COMPLETE SETTINGS},
+   "runtime":{"Revision":1,"PlanDate":"2026-12-03","Slots":[],"PauseReason":null,"NeedsReview":false,"History":[]}
+ }],
+ "pause_limit_minutes":30,
+ "active_runs":[{"id":"job GUID","schedule_id":"schedule GUID or null","workflow_name":"name","status":"Running or Paused"}],
+ "results":[{"id":"command GUID","status":"applied or rejected","message":"result detail","completed_at":"ISO8601"}]
+}
+
+Persist the latest authoritative snapshot per agent, using generated_at to reject older snapshots. An empty schedules array means no schedules, not 'keep old data'. Preserve queued commands separately. Process results idempotently before choosing commands to return. Terminal results are repeated by the app for up to seven days. An applied command may appear alongside a pre-command snapshot; wait for the next sync for the new settings/version. Do not requeue automatically because of this.
+
+Response: HTTP 200 application/json {"commands":[]} when there is nothing pending. Return at most 20 commands and at most 1 MiB total. Authenticate failures with 401/403. Unsupported actions should not damage existing reporting. Do not wrap commands inside data or HTML.
+
+3. COMMAND ENVELOPE
+Every command has:
+ id: a new GUID string (unique, immutable)
+ agent_id: exact target installation ID
+ expires_at: ISO8601 UTC expiry, in the future and no more than 24 hours away
+ operation: one of upsert, delete, set_pause_limit, pause_run, resume_run, stop_run
+
+Store the exact serialized command JSON and resend it unchanged until its terminal acknowledgement or expiry; the app hashes the raw command JSON to detect ID reuse with changed content. Do not change whitespace/property order/types/expiry on redelivery. Allocate a NEW ID for a new request or changed request. Persist commands transactionally. A short delivery lease is fine; do not mark delivery as completion. After expiry show Expired and require a new user request. Stop sending acknowledged commands. Limit frontend request body sizes and rate of commands.
+
+UPSERT (create, edit, turn on/off): add schedule_id, expected_version, settings.
+- Create: new GUID schedule_id, expected_version="missing". Copy default_settings from this installation; replace Id, WorkflowId and chosen options. Id must equal schedule_id. WorkflowId must exist in that installation's workflows list.
+- Edit/toggle: copy the FULL current settings object, modify requested fields, send its latest opaque version as expected_version. Never use partial settings. All fields below must be present, and no extra/runtime properties may be inserted.
+- App compares version under its queue lock; conflicting edits are rejected. Show the returned message, refresh, and let the user review. Never silently overwrite someone else's edit or automatically retry with a new version.
+- Multiple schedules for the same workflow are supported; key by schedule ID, not workflow ID.
+- Turning a schedule off cancels pending runs and requests cancellation of its active runs. Editing an enabled schedule replans pending runs; current execution is not rewritten.
+
+DELETE: add schedule_id, expected_version from latest snapshot. This removes a schedule, not its workflow file. Pending/active jobs are cancelled by the app according to existing queue rules. Require dashboard confirmation.
+
+SET_PAUSE_LIMIT: add minutes (integer 1..1440), expected_minutes from snapshot. This is the global longest user pause, distinct from the per-schedule error timeout.
+
+PAUSE_RUN / RESUME_RUN / STOP_RUN: add job_id from this installation's active_runs. Pause occurs at a safe step boundary; it does not interrupt an input halfway through. A command result acknowledges the request; actual state comes from subsequent active_runs/report updates. Use existing force-run protocol for Run Now; do not invent a scheduler_sync run_now operation.
+
+4. COMPLETE SCHEDULE SETTINGS
+Exactly these 24 PascalCase properties are accepted. Use the installation's default_settings rather than hardcoding defaults:
+Id: GUID
+WorkflowId: GUID from installation catalog
+Enabled: bool
+Mode: "random" or "fixed"
+Recurrence: "daily", "weekly", or "date"
+Weekdays: array of English DayOfWeek strings, e.g. ["Monday","Friday"]
+SpecificDate: YYYY-MM-DD or null (required for date recurrence)
+MinimumGapMinutes: integer 0..1440
+Days: array of per-day rules, described below
+ReserveMinutes: integer 0..720
+AddVariableDelay: bool
+MinimumRuntimeMinutes: integer (when enabled 1..720)
+MaximumRuntimeMinutes: integer (when enabled >= minimum, <=720)
+RuntimeGapMinutes: finite nonnegative number; must fit the selected runtime range/run count under app validation
+ErrorTimeoutMinutes: integer 1..120
+Retries: null (existing default) or integer 0..10
+AiRecovery: null or the complete object described below
+EndDate: YYYY-MM-DD or null
+RunSkippedTimesAfterClockChange: bool
+RandomDays: null or integer from 1 to one fewer than the number of ticked weekdays; not for date recurrence
+FixedTimes: array of distinct HH:mm strings
+RunsPerDay: integer 1..10000
+StartTime: HH:mm
+EndTime: HH:mm, later than start on the same day; overnight windows not supported
+
+Days rules: {"Day":"Monday","Mode":"random","RunsMin":1,"RunsMax":3,"StartTime":"09:00","EndTime":"17:00","FixedTimes":[]}.
+- Days=[] is the legacy/simple daily plan using top-level timing fields.
+- For weekly per-day schedules, exactly one rule for each selected Weekdays entry, no duplicates, at most seven.
+- For date recurrence, exactly one day rule when Days is used.
+- RunsMin/Max: 1..10000, max >= min. Fixed rules use FixedTimes.
+- Mode fixed: 1..100 distinct times, 00:00 through 23:58. Top-level RunsPerDay must equal FixedTimes count, StartTime the earliest time, EndTime the latest time plus 30 minutes capped at 23:59. Preserve all fields from the current settings when editing unrelated options.
+- A random window must accommodate the run count and minimum spacing. Effective reserve is max(MinimumGapMinutes, ReserveMinutes, MaximumRuntimeMinutes when AddVariableDelay).
+- Days is authoritative for per-day plans; the app can update top-level timing fields to mirror the active day. Always use the latest snapshot/version.
+- Time zone belongs to the Windows installation; display time_zone clearly, with local schedule times and UTC report timestamps handled correctly. Do not silently interpret the server's time zone as the worker's.
+- RandomDaysSeed, plan slots, revisions and history are app-owned, NEVER editable settings.
+
+AiRecovery fields (preserve whole existing object when unchanged): Enabled, AgentId, Instructions, AllowedActions, MaxIncidentsPerRun, MaxActionsPerIncident, MaxSecondsPerIncident, SendScreenshots, SharedVariables, ExcludeSelectors, ExtraOrigins, AllowHighImpactActions, Autonomy, ApprovalWaitMinutes, WhenUnrecovered. EffectiveAutonomy may be returned as a computed read-only property; preserve it if present, do not offer editing it. AgentId refers to an agent already configured on that PC; empty means default. Do not upload model credentials. AllowedActions uses click/fill/select/check/scroll/key/wait. Autonomy is suggest/safe/supervised/advanced; WhenUnrecovered fail/skip. Use existing app validation errors instead of widening limits. Provide every existing option in an advanced recovery section, retaining untouched fields. No server feature should bypass app-side validation or confirmation rules.
+
+5. DASHBOARD
+Add a Scheduler area under the existing Jobs interface with an installation selector, online/last seen/time zone, local workflow selector, schedule list, New Schedule, Edit, enable/disable and Delete. Include all options above with dependent controls, per-day rules, fixed/random modes, random days, runtime range and spacing, end date, retry/error limits, recovery settings. Show app-generated upcoming slots, approximate finish info where available and execution history; distinguish Pending command from Applied/Rejected/Expired.
+Add global longest-pause control and pause/resume/stop for active jobs. Keep existing Run Now behavior. Preserve Jobs screenshots, report metadata and current menus. The server's own frontend API names may be chosen to fit the project, but the desktop wire protocol above MUST match.
+On stale snapshot/offline device, clearly show a queued change awaiting connection. Do not claim it changed locally until acknowledged. An offline command expires; it must not unexpectedly execute days later.
+
+6. SECURITY AND TESTS
+Protect dashboard mutations with existing authenticated login and CSRF controls. Keep the reporting key server-side; never expose it in JS/HTML/logs. Authorize device access under the same tenant/account as reporting. Use prepared database statements, escaped display text, transactional command/result storage, strict JSON sizes/types, and allowlisted operations. Never accept arbitrary filesystem paths, code, process commands, credentials or workflow action payloads through scheduler_sync. Do not delete report history when a schedule disappears.
+Add local mocked integration tests: empty sync, create/edit/toggle/delete, all settings round-trip, multiple installations, duplicate command delivery, results repeated, stale version conflicts, invalid agent, expired command, server restart, clock/timezone display, offline queued state, concurrent dashboard edits, and existing report upload regression. Test locally without production submissions or alert messages. Deliver changed PHP/JS/CSS/schema migration files and deployment instructions. Do not claim end-to-end success until the updated desktop and server have exchanged a real approved test command.

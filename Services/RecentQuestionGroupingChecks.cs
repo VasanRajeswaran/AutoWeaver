@@ -66,6 +66,12 @@ internal static class RecentQuestionGroupingChecks
         var restored = JsonSerializer.Deserialize<List<WorkflowStep>>(JsonSerializer.Serialize(recording))!;
         Check("saved grouping remains stable", StepPageGrouping.Detect(restored).PageOf.Distinct().Count() == 1);
         Check("step order and selectors remain unchanged", ids.SequenceEqual(recording.Select(s => s.Id)) && recording[1].Selector == "#option2");
+        var smallBefore = Step("First page"); smallBefore.Fingerprint!.Marks = ["r:00000001", "r:00000002", "h:00000003", "b:00000004"]; smallBefore.Fingerprint.Self = ["b:00000004"];
+        var smallAfter = Step("Second page"); smallAfter.Kind = "fill"; smallAfter.Fingerprint!.TargetKind = "text";
+        smallAfter.Fingerprint.Marks = ["r:00000001", "r:00000002", "h:00000005", "b:00000006"]; smallAfter.Fingerprint.Self = ["f:00000007"];
+        Check("single-heading wizard replacement survives unchanged form landmarks", StepPageGrouping.Detect([smallBefore, smallAfter]).PageOf[^1] == 1);
+        smallBefore.Kind = "fill"; smallBefore.Fingerprint.TargetKind = "text";
+        Check("heading change caused by typing stays on the same page", StepPageGrouping.Detect([smallBefore, smallAfter]).PageOf[^1] == 0);
         lines.Add("ALL PASSED"); File.WriteAllLines(file, lines);
     }
 }

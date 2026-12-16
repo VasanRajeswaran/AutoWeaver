@@ -21,6 +21,7 @@ public sealed record ScheduleWorkflow(string Id, string Name) { public override 
 /// </summary>
 public sealed partial class ScheduleEditorWindow : Window
 {
+    private readonly CheckBox _previousRecipes = new() { Content = "Include Previous Recipe Versions When Matching", Margin = new Thickness(16, 10, 16, 10), ToolTip = "Only used when recipe matching is enabled for the workflow. Current versions are considered first." };
     private static readonly Brush MutedBrush = (Brush)Application.Current.Resources["Muted"];
     private static readonly Brush LineBrush = (Brush)Application.Current.Resources["Line"];
     private static readonly Brush Warning = (SolidColorBrush)Application.Current.Resources["Warning"], Problem = (SolidColorBrush)Application.Current.Resources["Error"], Good = (SolidColorBrush)Application.Current.Resources["Success"];
@@ -145,15 +146,17 @@ public sealed partial class ScheduleEditorWindow : Window
     private readonly IReadOnlyList<WorkflowSchedule> _others;
     private readonly Func<string?>? _turnOnBlocker;
     private readonly RandomDailyScheduler _planner = new();
+    private readonly PasswordBox _workflowPassword = new();
+    private readonly CheckBox _rememberWorkflowKey = new() { Content="Save The Decrypt Key Locally" };
     private readonly ComboBox _workflow = new() { MinHeight = 30 };
-    private readonly RadioButton _weekly = new() { Content = "Every week", GroupName = "repeat", IsChecked = true, Margin = new Thickness(0, 0, 8, 0) };
-    private readonly RadioButton _once = new() { Content = "One date only", GroupName = "repeat" };
+    private readonly RadioButton _weekly = new() { Content = "Every Week", GroupName = "repeat", IsChecked = true, Margin = new Thickness(0, 0, 8, 0) };
+    private readonly RadioButton _once = new() { Content = "One Date Only", GroupName = "repeat" };
     private readonly DatePicker _date = new() { Width = 150, Margin = new Thickness(12, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center };
     private readonly List<DayRow> _rows = new();
     private readonly DayRow _onceRow = new(DayOfWeek.Monday, "That day", canTurnOff: false);
     private readonly StackPanel _weekPanel = new(), _oncePanel = new();
     // Random days (0.20.2): run on N of the ticked days, a different set every week.
-    private readonly CheckBox _randomDays = new() { Content = "Randomize days", VerticalAlignment = VerticalAlignment.Center,
+    private readonly CheckBox _randomDays = new() { Content = "Randomize Days", VerticalAlignment = VerticalAlignment.Center,
         ToolTip = "Run on only some of the ticked days, chosen at random: a different set of days every week." };
     private readonly ComboBox _randomCount = new() { Width = 56, Margin = new Thickness(10, 0, 8, 0), VerticalAlignment = VerticalAlignment.Center, HorizontalContentAlignment = HorizontalAlignment.Center };
     private readonly TextBlock _randomOf = new() { VerticalAlignment = VerticalAlignment.Center };
@@ -164,10 +167,10 @@ public sealed partial class ScheduleEditorWindow : Window
     private readonly ComboBox _retries = new() { Width = 56, HorizontalContentAlignment = HorizontalAlignment.Center };
     private readonly CheckBox _clockChange = new() { Content = "A time in the hour skipped when the clocks go forward runs once at the next valid time", Margin = new Thickness(0, 10, 0, 0), IsChecked = true,
         ToolTip = "On (recommended): for example 01:30 on the spring clock-change night runs at 02:00, and the adjustment is logged. Off: that run is skipped." };
-    private readonly CheckBox _stopOn = new() { Content = "Stop on", VerticalAlignment = VerticalAlignment.Center, ToolTip = "Run up to and including this day, then switch the schedule off by itself." };
+    private readonly CheckBox _stopOn = new() { Content = "Stop On", VerticalAlignment = VerticalAlignment.Center, ToolTip = "Run up to and including this day, then switch the schedule off by itself." };
     private readonly DatePicker _stopDate = new() { Width = 150, Margin = new Thickness(10, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center };
     private readonly TextBlock _suggestion = new() { Foreground = MutedBrush, FontSize = 11, TextWrapping = TextWrapping.Wrap, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(12, 0, 0, 0) };
-    private readonly CheckBox _enabled = new() { Content = "Turn this schedule on", IsChecked = true, VerticalAlignment = VerticalAlignment.Center };
+    private readonly CheckBox _enabled = new() { Content = "Turn This Schedule On", IsChecked = true, VerticalAlignment = VerticalAlignment.Center };
     private readonly WeekTimeline _timeline = new() { Margin = new Thickness(0, 6, 0, 4) };
     private readonly WrapPanel _legend = new() { Margin = new Thickness(76, 0, 0, 0) };
     private readonly TextBlock _summary = new() { TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 6, 0, 0) };
@@ -186,35 +189,45 @@ public sealed partial class ScheduleEditorWindow : Window
     {
         _existing = existing; _others = others; _turnOnBlocker = turnOnBlocker;
         SetResourceReference(StyleProperty, typeof(Window));
-        Title = existing == null ? "AutoWeaver · New schedule" : "AutoWeaver · Edit schedule";
+        Title = existing == null ? "AutoWeaver · New Schedule" : "AutoWeaver · Edit Schedule";
         Width = 880; Height = 860; MinWidth = 760; MinHeight = 560;
         WindowStartupLocation = WindowStartupLocation.CenterOwner; ShowInTaskbar = false;
 
         var panel = new StackPanel { Margin = new Thickness(26, 20, 26, 12) };
-        panel.Children.Add(new TextBlock { Text = existing == null ? "New schedule" : "Edit schedule", FontSize = 22, FontWeight = FontWeights.SemiBold });
-        panel.Children.Add(new TextBlock { Text = "Choose the workflow, then give each day its own plan. A workflow can have several schedules; runs of every schedule are kept apart automatically.", Foreground = MutedBrush, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 4, 0, 0) });
+        panel.Children.Add(UiTheme.WorkspaceHeader("calendar_clock_20_regular", existing == null ? "New Schedule" : "Edit Schedule",
+            "Choose a workflow and set the days and times it should run. AutoWeaver keeps runs apart."));
 
         panel.Children.Add(Section("1", "Workflow"));
         _workflow.ItemsSource = workflows;
         _workflow.SelectedItem = workflows.FirstOrDefault(w => w.Id == (existing?.WorkflowId ?? selectedWorkflowId)) ?? workflows.FirstOrDefault();
         _workflow.IsEnabled = existing == null && workflows.Count > 1;
         panel.Children.Add(_workflow);
+        var protection = new StackPanel();
+        protection.Children.Add(UiTheme.IconLabel("lock_closed_20_regular","Encrypted Workflow"));
+        protection.Children.Add(UiTheme.Help("Enter the password if no key is saved. It stays protected for this schedule unless you allow all runs under this Windows account to use it. Leave blank to keep an existing key."));
+        System.Windows.Automation.AutomationProperties.SetName(_workflowPassword,"Workflow Password");
+        _workflowPassword.Margin=new Thickness(0,0,0,8);
+        protection.Children.Add(_workflowPassword);
+        protection.Children.Add(_rememberWorkflowKey);
+        var protectedWorkflow = Boxed(protection, new Thickness(14,12,14,12));
+        protectedWorkflow.Margin = new Thickness(0,10,0,0);
+        panel.Children.Add(protectedWorkflow);
 
-        panel.Children.Add(Section("2", "Days and runs"));
+        panel.Children.Add(Section("2", "Days And Runs"));
         var repeat = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 10) };
         foreach (var choice in new[] { _weekly, _once }) { choice.SetResourceReference(StyleProperty, "ChoiceButton"); repeat.Children.Add(choice); }
         repeat.Children.Add(_date);
         panel.Children.Add(repeat);
 
         var quick = new WrapPanel { Margin = new Thickness(0, 0, 0, 8) };
-        quick.Children.Add(new TextBlock { Text = "Quick select", Foreground = MutedBrush, FontSize = 11, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 8, 0) });
+        quick.Children.Add(new TextBlock { Text = "Quick Select", Foreground = MutedBrush, FontSize = 11, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 8, 0) });
         void Quick(string text, Func<DayOfWeek, bool> include)
         {
             var button = new Button { Content = text, Margin = new Thickness(0, 0, 6, 0) }; button.SetResourceReference(StyleProperty, "Small");
             button.Click += (_, _) => { foreach (var row in _rows) row.Active.IsChecked = include(row.Day); };
             quick.Children.Add(button);
         }
-        Quick("Every day", _ => true);
+        Quick("Every Day", _ => true);
         Quick("Weekdays", day => day is not (DayOfWeek.Saturday or DayOfWeek.Sunday));
         Quick("Weekend", day => day is DayOfWeek.Saturday or DayOfWeek.Sunday);
         Quick("None", _ => false);
@@ -227,7 +240,9 @@ public sealed partial class ScheduleEditorWindow : Window
         randomRow.Children.Add(_randomOf);
         System.Windows.Automation.AutomationProperties.SetName(_randomCount, "How many days each week");
         random.Children.Add(randomRow); random.Children.Add(_randomPreview);
-        _weekPanel.Children.Add(Boxed(random, new Thickness(12, 8, 10, 8)));
+        var randomOptions = Boxed(random, new Thickness(12, 8, 10, 8));
+        randomOptions.Margin = new Thickness(0,0,0,8);
+        _weekPanel.Children.Add(randomOptions);
         var days = new StackPanel();
         foreach (var day in ScheduleText.WeekOrder)
         {
@@ -242,7 +257,7 @@ public sealed partial class ScheduleEditorWindow : Window
         panel.Children.Add(_weekPanel); panel.Children.Add(_oncePanel);
         panel.Children.Add(Hint("Random times: the number of runs is drawn afresh each day from your range, and the times are spread across the window. Fixed times: one run at each listed time; a run that cannot start within 30 minutes of its time is marked missed, unless it is waiting for a longer run to finish, in which case it starts straight after that run."));
 
-        panel.Children.Add(Section("3", "Spacing and retries"));
+        panel.Children.Add(Section("3", "Spacing And Retries"));
         var spacing = new Grid();
         spacing.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto }); spacing.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto }); spacing.ColumnDefinitions.Add(new ColumnDefinition());
         spacing.RowDefinitions.Add(new RowDefinition()); spacing.RowDefinitions.Add(new RowDefinition()); spacing.RowDefinitions.Add(new RowDefinition()); spacing.RowDefinitions.Add(new RowDefinition());
@@ -259,10 +274,10 @@ public sealed partial class ScheduleEditorWindow : Window
         var suggestion = new StackPanel { Orientation = Orientation.Horizontal };
         var use = new Button { Content = "Use", Visibility = Visibility.Collapsed, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(8, 0, 0, 0) }; use.SetResourceReference(StyleProperty, "Small");
         suggestion.Children.Add(_suggestion); suggestion.Children.Add(use);
-        Field(0, "Time reserved for each run", _reserve, "How long one run usually takes. Other workflows are not planned in this time after each run, and this workflow's own runs are at least this far apart.", suggestion);
-        Field(1, "Minimum gap between its runs", _gap, "Extra spacing between this workflow's own runs. 0 uses only the reserved time.", null);
+        Field(0, "Time Reserved For Each Run", _reserve, "How long one run usually takes. Other workflows are not planned in this time after each run, and this workflow's own runs are at least this far apart.", suggestion);
+        Field(1, "Minimum Gap Between Its Runs", _gap, "Extra spacing between this workflow's own runs. 0 uses only the reserved time.", null);
         for (var count = 0; count <= ScheduledRunRetry.MaximumRetries; count++) _retries.Items.Add(count);
-        Field(2, "Retries if a run fails", _retries,
+        Field(2, "Retries If A Run Fails", _retries,
             "How many times a failed run starts again from step 1 straight away, with a fresh browser and VPN. 0 stops at the first failure. Default: 3.",
             Hint($"Default {ScheduledRunRetry.DefaultRetries}. Recovery is bounded by the error timeout below; later runs stay enabled."), unit: "retries");
         // Stop date: the schedule runs up to and including this day, then turns itself off.
@@ -285,7 +300,8 @@ public sealed partial class ScheduleEditorWindow : Window
         panel.Children.Add(Boxed(spacing, new Thickness(16, 10, 16, 10)));
 
         panel.Children.Add(RuntimePanel());
-        panel.Children.Add(Section("4", "The week ahead"));
+        panel.Children.Add(_previousRecipes);
+        panel.Children.Add(Section("4", "The Week Ahead"));
         var ahead = new StackPanel(); ahead.Children.Add(_timeline); ahead.Children.Add(_legend); ahead.Children.Add(_summary); ahead.Children.Add(_notes);
         panel.Children.Add(Boxed(ahead, new Thickness(12, 10, 16, 12)));
 
@@ -295,13 +311,14 @@ public sealed partial class ScheduleEditorWindow : Window
         var footer = new DockPanel { Margin = new Thickness(26, 10, 26, 18), LastChildFill = true };
         var buttons = new StackPanel { Orientation = Orientation.Horizontal };
         var cancel = new Button { Content = "Cancel", IsCancel = true, Margin = new Thickness(0, 0, 8, 0) };
-        var save = new Button { Content = "Save schedule", IsDefault = true }; save.SetResourceReference(StyleProperty, "Primary");
+        var save = new Button { Content = UiTheme.IconLabel("save_20_regular","Save Schedule"), IsDefault = true }; save.SetResourceReference(StyleProperty, "Primary");
+        System.Windows.Automation.AutomationProperties.SetName(save,"Save Schedule");
         save.Click += (_, _) => Save();
         buttons.Children.Add(cancel); buttons.Children.Add(save);
         DockPanel.SetDock(buttons, Dock.Right); DockPanel.SetDock(_enabled, Dock.Left);
         footer.Children.Add(buttons); footer.Children.Add(_enabled); footer.Children.Add(new Border { Child = _status, Margin = new Thickness(16, 0, 0, 0) });
         var layout = new DockPanel();
-        var footerBorder = new Border { Child = footer, BorderBrush = LineBrush, BorderThickness = new Thickness(0, 1, 0, 0) };
+        var footerBorder = new Border { Background = UiTheme.Chrome, Child = footer, BorderBrush = LineBrush, BorderThickness = new Thickness(0, 1, 0, 0) };
         DockPanel.SetDock(footerBorder, Dock.Bottom); layout.Children.Add(footerBorder);
         layout.Children.Add(new ScrollViewer { Content = panel, VerticalScrollBarVisibility = ScrollBarVisibility.Auto });
         Content = layout;
@@ -330,8 +347,8 @@ public sealed partial class ScheduleEditorWindow : Window
         var row = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 20, 0, 9) };
         row.Children.Add(new Border
         {
-            Width = 20, Height = 20, CornerRadius = new CornerRadius(4), Background = (Brush)Application.Current.Resources["Raised"], Margin = new Thickness(0, 0, 9, 0),
-            Child = new TextBlock { Text = number, FontSize = 11, FontWeight = FontWeights.SemiBold, Foreground = Brushes.White, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center }
+            Width = 24, Height = 24, CornerRadius = new CornerRadius(7), Background = UiTheme.BackgroundFor(UiStatus.Accent), Margin = new Thickness(0, 0, 9, 0),
+            Child = new TextBlock { Text = number, FontSize = 11, FontWeight = FontWeights.SemiBold, Foreground = UiTheme.AccentText, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center }
         });
         row.Children.Add(new TextBlock { Text = title, FontSize = 15, FontWeight = FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center });
         return row;
@@ -360,6 +377,7 @@ public sealed partial class ScheduleEditorWindow : Window
         _retries.SelectedItem = ScheduledRunRetry.RetriesOf(schedule);
         _stopOn.IsChecked = schedule?.EndDate != null;
         _clockChange.IsChecked = schedule?.RunSkippedTimesAfterClockChange ?? true;
+        _previousRecipes.IsChecked = schedule?.IncludePreviousRecipeVersions ?? false;
         _stopDate.IsEnabled = schedule?.EndDate != null;
         _stopDate.SelectedDate = (schedule?.EndDate ?? DateOnly.FromDateTime(DateTime.Today.AddDays(30))).ToDateTime(TimeOnly.MinValue);
         // A schedule paused for review after a failed or stopped run (0.20.6): editing it is the review, so the editor opens
@@ -443,6 +461,7 @@ public sealed partial class ScheduleEditorWindow : Window
         }
         else draft.EndDate = null;
         draft.RunSkippedTimesAfterClockChange = _clockChange.IsChecked == true;
+        draft.IncludePreviousRecipeVersions = _previousRecipes.IsChecked == true;
         if (_once.IsChecked == true)
         {
             if (_date.SelectedDate is not DateTime picked) throw new InvalidDataException("Choose the date.");
@@ -590,9 +609,16 @@ public sealed partial class ScheduleEditorWindow : Window
         {
             if (_enabled.IsChecked == true && _turnOnBlocker?.Invoke() is { } blocker) { _status.Text = blocker; return; }
             Result = BuildResult(DateTimeOffset.Now);
-            DialogResult = true;
+            var files=new WorkflowStore();
+            var source=new WorkflowReferences(files.DirectoryPath).Read().FirstOrDefault(w=>w.Id==Result.WorkflowId)?.Path;
+            if(source!=null && WorkflowKeys.IsEncrypted(source))
+            {
+                if(_workflowPassword.Password.Length>0) WorkflowDatabase.Unlock(source,_workflowPassword.Password,true,_rememberWorkflowKey.IsChecked==true?null:Result.Id);
+                if(Result.Enabled && !WorkflowKeys.HasSchedule(source,Result.Id)) throw new InvalidDataException("Enter the password to authorize unattended runs of this encrypted workflow.");
+            }
+            _workflowPassword.Clear();DialogResult = true;
         }
-        catch (Exception ex) when (ex is InvalidDataException or InvalidOperationException) { _status.Text = ex.Message; }
+        catch (Exception ex) when (ex is InvalidDataException or InvalidOperationException or IOException) { _status.Text = ex.Message; }
     }
 
     private static WorkflowSchedule Clone(WorkflowSchedule schedule) => JsonSerializer.Deserialize<WorkflowSchedule>(JsonSerializer.Serialize(schedule))!;

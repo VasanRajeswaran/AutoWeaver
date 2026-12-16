@@ -1,0 +1,11 @@
+Update the LIVE AutoWeaver Jobs service additively. Do not redeploy the stale C:\Users\Vasan\jobs copy. Back up live code and database first.
+
+1. Scheduler settings: support IncludePreviousRecipeVersions (Boolean, default false) in the existing complete settings object used by scheduler_sync. Display "Include previous recipe versions when matching" in the schedule editor, explaining that the workflow's master matching option must also be enabled. Preserve the existing waiting/sent/applied protocol and optimistic concurrency. Older desktop/server settings may omit the new field; do not force it false when editing an existing schedule.
+
+2. Report payloads: steps[] now optionally includes recipe_id, recipe_revision, recipe_name and step_id, in addition to run, number, label, action, status, seconds, error. The checkpoint capture object has the same four optional identity fields, alongside its existing id, number, label, kind, phase and at. Accept missing/null values for legacy clients. Retain these fields in storage and display recipe name/revision alongside steps and screenshots.
+
+3. Step numbers restart/recur across recipes. Never deduplicate or sort execution history solely by number. Preserve received execution order, with run + recipe_id + recipe_revision + step_id as semantic identity; repeated attempts can appear as separate events. Screenshot capture.id remains the idempotency key. A "Replaced by recipe" step is a transition, not final failure. Its error/note contains the continuation explanation; the ordinary run log also records the transition.
+
+4. Preserve current authentication, report upload retry/idempotency, final-state monotonicity, screenshot policies, force-run and remote stop behavior. Do not infer success from a recipe transition. The existing final report remains authoritative.
+
+5. Test legacy payloads, repeated step numbers in different recipes, A-to-B-to-A transitions, late checkpoint uploads after completion, optional new settings, and safe HTML escaping of recipe names and transition text. Report what was tested locally versus against the desktop. Desktop checks used loopback only; no live deployment has been tested by Codex.

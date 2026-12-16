@@ -27,6 +27,7 @@ public sealed class PlaywrightObserver : IAsyncDisposable
     private readonly Dictionary<IPage, string> _pageKeys = new(ReferenceEqualityComparer.Instance);
     private volatile bool _disposed;
     private long _next;
+    private readonly string _session = Guid.NewGuid().ToString("N") + "-";
     public int ConsoleEvents, PageErrorEvents, ScriptErrorReports;
     private bool[] _worldOrder = [false, true];
 
@@ -87,7 +88,7 @@ public sealed class PlaywrightObserver : IAsyncDisposable
         lock (_gate)
         {
             if (_pageKeys.TryGetValue(page, out var key)) return key;
-            key = "pw-page-" + Interlocked.Increment(ref _next);
+            key = "pw-page-" + _session + Interlocked.Increment(ref _next);
             _pageKeys[page] = key;
             if (_pageKeys.Count > 200) foreach (var closed in _pageKeys.Keys.Where(p => p.IsClosed).ToList()) _pageKeys.Remove(closed);
             return key;
@@ -113,7 +114,7 @@ public sealed class PlaywrightObserver : IAsyncDisposable
         EventHandler<string> error = (_, message) => { Interlocked.Increment(ref PageErrorEvents); _hub.Console(Engine, "error", "exception", message, "", _pageAlias(page)); };
         EventHandler<IWebSocket> socket = (_, ws) =>
         {
-            var id = "ws-" + Interlocked.Increment(ref _next);
+            var id = "ws-" + _session + Interlocked.Increment(ref _next);
             string? documentUrl; try { documentUrl = page.Url; } catch (Exception) { documentUrl = null; }
             _hub.RequestStarted(Engine, id, "GET", ws.Url, "websocket", "script", _pageAlias(page), documentUrl: documentUrl, openedPage: Unclaimed(page));
             _hub.ResponseReceived(Engine, id, 101, "Switching Protocols", "");
@@ -142,7 +143,7 @@ public sealed class PlaywrightObserver : IAsyncDisposable
             if (_ids.TryGetValue(request, out var id)) return id;
             // A redirect continues the request it came from (one entry with its chain).
             if (request.RedirectedFrom is { } from && _ids.TryGetValue(from, out var previous)) { _ids[request] = previous; return previous; }
-            id = "r" + Interlocked.Increment(ref _next);
+            id = "r" + _session + Interlocked.Increment(ref _next);
             _ids[request] = id;
             if (_ids.Count > 4000) foreach (var old in _ids.Keys.Take(1000).ToList()) _ids.Remove(old);
             return id;

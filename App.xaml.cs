@@ -9,6 +9,7 @@ public partial class App : Application
     {
         // The Local AI runtime this process started ends with it (its job object would also end it).
         try { AutoWeaver.Services.LocalAi.LocalAiRuntime.Shared.StopNow(); } catch (Exception) { }
+        try { Services.EngineMaintenance.StopOwnedHelpers(); } catch (Exception) { }
         base.OnExit(e);
         // For the engine update test gate: which engine this process actually used.
         if (Environment.GetEnvironmentVariable("AW_ENGINE_REPORT") is { Length: > 0 } report)
@@ -39,7 +40,7 @@ public partial class App : Application
         // Settle the data folder (and move it from the old Saturn64 name once) before anything opens a file in it.
         // Self-tests and checks never move it.
         // So do the read-only and administrator commands (preflight, kill switch, firewall sync): they need no data folder move.
-        if (e.Args.Any(a => a.Contains("check") || a.Contains("self-test") || a.StartsWith("--kill-switch-", StringComparison.Ordinal)
+        if (e.Args.Any(a => a.Contains("check") || a.Contains("self-test") || a == "--ui-benchmark" || a.StartsWith("--kill-switch-", StringComparison.Ordinal)
             || a.StartsWith("--firewall-", StringComparison.Ordinal) || a == "--server-preflight")) Services.AppPaths.UseExistingWithoutMoving();
         else Services.AppPaths.Initialize();
         StrokeIcons.Register(Resources);
@@ -60,9 +61,35 @@ public partial class App : Application
             Shutdown(result);
             return;
         }
-        Services.WhatsAppAlerts.Suppressed = e.Args.Any(a => a.Contains("check") || a.Contains("self-test"));
+        Services.WhatsAppAlerts.Suppressed = e.Args.Any(a => a.Contains("check") || a.Contains("self-test") || a == "--ui-benchmark");
         Services.JobReporting.Suppressed = Services.WhatsAppAlerts.Suppressed;
         WindowChrome.Register();
+        if (e.Args.Contains("--ui-soak-check"))
+        {
+            ShutdownMode = ShutdownMode.OnExplicitShutdown;
+            var result = System.IO.Path.Combine(AppContext.BaseDirectory,"ui-soak-check.txt");
+            var pos = Array.IndexOf(e.Args,"--cycles");
+            var cycles = pos>=0 && pos+1<e.Args.Length && int.TryParse(e.Args[pos+1],out var nCycles) ? nCycles : 500;
+            try { await AutoWeaver.MainWindow.CheckUiSoakAsync(result,cycles); Shutdown(0); }
+            catch(Exception ex) { System.IO.File.AppendAllText(result,"ERROR "+ex); Shutdown(1); }
+            return;
+        }
+        if (e.Args.Contains("--logo-render-check"))
+        {
+            ShutdownMode = ShutdownMode.OnExplicitShutdown;
+            var report = System.IO.Path.Combine(AppContext.BaseDirectory, "logo-render-check.txt");
+            try { await LogoRenderChecks.RunAsync(report); Shutdown(0); }
+            catch (Exception ex) { System.IO.File.AppendAllText(report, "ERROR " + ex); Shutdown(1); }
+            return;
+        }
+        if (e.Args.Contains("--steps-design-check"))
+        {
+            ShutdownMode = ShutdownMode.OnExplicitShutdown;
+            var report = System.IO.Path.Combine(AppContext.BaseDirectory, "steps-design-check.txt");
+            try { await AutoWeaver.MainWindow.CheckStepsDesignAsync(report); Shutdown(0); }
+            catch (Exception ex) { System.IO.File.AppendAllText(report, "ERROR " + ex); Shutdown(1); }
+            return;
+        }
         if (e.Args.Contains("--ui-layout-check") || e.Args.Contains("--ui-dpi-check"))
         {
             ShutdownMode = ShutdownMode.OnExplicitShutdown;
@@ -74,6 +101,12 @@ public partial class App : Application
         var waitIndex = Array.IndexOf(e.Args, "--wait-for-exit");
         if (waitIndex >= 0 && waitIndex + 1 < e.Args.Length && int.TryParse(e.Args[waitIndex + 1], out var oldPid))
             try { using var old = System.Diagnostics.Process.GetProcessById(oldPid); await old.WaitForExitAsync().WaitAsync(TimeSpan.FromMinutes(2)); } catch { }
+        // The Install button's work without a window (for set-up scripts): exit code 0 when both browsers are in place.
+        if (e.Args.Contains("--engine-install"))
+        {
+            ShutdownMode = ShutdownMode.OnExplicitShutdown;
+            Shutdown(await Services.EngineInstaller.Start() ? 0 : 1); return;
+        }
         if (e.Args.Contains("--engine-update"))
         {
             ShutdownMode = ShutdownMode.OnExplicitShutdown;
@@ -215,7 +248,7 @@ public partial class App : Application
             ShutdownMode = ShutdownMode.OnExplicitShutdown;
             var rootIndex = Array.IndexOf(e.Args, "--background-worker-root");
             var root = rootIndex >= 0 && rootIndex + 1 < e.Args.Length ? e.Args[rootIndex + 1] : null;
-            if (e.Args.Contains("--server-worker")) new Services.BackgroundJobStore(root).PrepareStart();
+            // Explicit Start/Install clears the durable stop request; supervisor launches must respect it.
             var result = await Services.BackgroundWorkerHost.RunAsync(root);
             if (result == Services.BackgroundWorkerHost.RestartForNewEngine)
             {
@@ -296,6 +329,50 @@ public partial class App : Application
             catch (Exception ex) { System.IO.File.AppendAllText(resultFile, "ERROR: " + ex + Environment.NewLine); ok = false; }
             Shutdown(ok ? 0 : 1); return;
         }
+        if (e.Args.Contains("--owned-helper-check"))
+        {
+            ShutdownMode = ShutdownMode.OnExplicitShutdown;
+            await Task.Delay(TimeSpan.FromSeconds(60)); Shutdown(0); return;
+        }
+        if (e.Args.Contains("--close-stop-check") || e.Args.Contains("--close-keep-check"))
+        {
+            ShutdownMode = ShutdownMode.OnExplicitShutdown;
+            var keep = e.Args.Contains("--close-keep-check");
+            try { await AutoWeaver.MainWindow.CheckClosePolicyAsync(keep); Shutdown(0); }
+            catch (Exception ex) { System.IO.File.WriteAllText(System.IO.Path.Combine(AppContext.BaseDirectory, keep ? "close-keep-check.txt" : "close-stop-check.txt"), ex.ToString()); Shutdown(1); }
+            return;
+        }
+        if (e.Args.Contains("--mhtml-save-check"))
+        {
+            ShutdownMode = ShutdownMode.OnExplicitShutdown;
+            try { await AutoWeaver.MainWindow.CheckMhtmlSaveAsync(); Shutdown(0); }
+            catch (Exception ex) { System.IO.File.WriteAllText(System.IO.Path.Combine(AppContext.BaseDirectory, "mhtml-save-check.txt"), ex.ToString()); Shutdown(1); }
+            return;
+        }
+        if (e.Args.Contains("--shutdown-audit-check"))
+        {
+            ShutdownMode = ShutdownMode.OnExplicitShutdown;
+            var file = System.IO.Path.Combine(AppContext.BaseDirectory, "shutdown-audit-check.txt");
+            try { await AutoWeaver.MainWindow.CheckShutdownAsync(); System.IO.File.WriteAllText(file,"ALL PASSED"); Shutdown(0); }
+            catch (Exception ex) { System.IO.File.WriteAllText(file,"ERROR " + ex); Shutdown(1); }
+            return;
+        }
+        if (e.Args.Contains("--studio-audit-check"))
+        {
+            ShutdownMode = ShutdownMode.OnExplicitShutdown;
+            var file = System.IO.Path.Combine(AppContext.BaseDirectory, "studio-audit-check.txt");
+            try { await AutoWeaver.MainWindow.CheckStudioAuditAsync(file); Shutdown(0); }
+            catch (Exception ex) { System.IO.File.AppendAllText(file, "ERROR " + ex); Shutdown(1); }
+            return;
+        }
+        if (e.Args.Contains("--cleanup-recording-check"))
+        {
+            ShutdownMode = ShutdownMode.OnExplicitShutdown;
+            var file = System.IO.Path.Combine(AppContext.BaseDirectory, "cleanup-recording-check.txt");
+            try { var ok = await Services.UiInteractionChecks.RunCleanupOnlyAsync(file); ok &= await AutoWeaver.MainWindow.CheckNestRecordingAsync(file); Shutdown(ok ? 0 : 1); }
+            catch (Exception ex) { System.IO.File.AppendAllText(file, "\nERROR " + ex); Shutdown(1); }
+            return;
+        }
         if (e.Args.Contains("--ui-interaction-check"))
         {
             ShutdownMode = ShutdownMode.OnExplicitShutdown;
@@ -304,6 +381,58 @@ public partial class App : Application
             try { ok = await Services.UiInteractionChecks.RunAsync(resultFile); }
             catch (Exception ex) { System.IO.File.AppendAllText(resultFile, "ERROR: " + ex + Environment.NewLine); ok = false; }
             Shutdown(ok ? 0 : 1); return;
+        }
+        if (e.Args.Contains("--recipe-recovery-check"))
+        {
+            ShutdownMode = ShutdownMode.OnExplicitShutdown;
+            var file = System.IO.Path.Combine(AppContext.BaseDirectory, "recipe-recovery-check.txt");
+            try { await Services.RecipeRecoveryChecks.RunAsync(file); Shutdown(0); }
+            catch (Exception ex) { System.IO.File.AppendAllText(file, "ERROR " + ex); Shutdown(1); }
+            return;
+        }
+        if (e.Args.Contains("--recipe-probe-check"))
+        {
+            ShutdownMode = ShutdownMode.OnExplicitShutdown;
+            var file = System.IO.Path.Combine(AppContext.BaseDirectory, "recipe-probe-check.txt");
+            try { await AutoWeaver.MainWindow.CheckRecipeProbeAsync(file); Shutdown(0); }
+            catch (Exception ex) { System.IO.File.AppendAllText(file, "ERROR " + ex + "\n"); Shutdown(1); }
+            return;
+        }
+        if (e.Args.Contains("--recipe-catalog-memory-check"))
+        {
+            ShutdownMode = ShutdownMode.OnExplicitShutdown;
+            var file = System.IO.Path.Combine(AppContext.BaseDirectory, "recipe-catalog-memory-check.txt");
+            try { Services.WorkflowDatabase.CheckCatalogMemory(file); Shutdown(0); }
+            catch (Exception ex) { System.IO.File.AppendAllText(file, "ERROR " + ex + "\n"); Shutdown(1); }
+            return;
+        }
+        if (e.Args.Contains("--recipe-memory-check"))
+        {
+            ShutdownMode = ShutdownMode.OnExplicitShutdown;
+            var file = System.IO.Path.Combine(AppContext.BaseDirectory, "recipe-memory-check.txt");
+            var soakEngine=Environment.GetEnvironmentVariable("AW_RECIPE_SOAK_ENGINE");
+            if(soakEngine is "Studio" or "Background")
+                file=System.IO.Path.Combine(AppContext.BaseDirectory,$"recipe-memory-{soakEngine}-check.txt");
+            var rounds = Array.IndexOf(e.Args, "--rounds") is var index and >= 0 && index + 1 < e.Args.Length && int.TryParse(e.Args[index + 1], out var count) ? count : 100;
+            try { await AutoWeaver.MainWindow.CheckRecipeMemoryAsync(file, rounds); Shutdown(0); }
+            catch (Exception ex) { System.IO.File.AppendAllText(file, "ERROR " + ex + "\n"); Shutdown(1); }
+            return;
+        }
+        if (e.Args.Contains("--recipe-performance-check"))
+        {
+            ShutdownMode = ShutdownMode.OnExplicitShutdown;
+            var file = System.IO.Path.Combine(AppContext.BaseDirectory, "recipe-performance-check.txt");
+            try { await AutoWeaver.MainWindow.CheckRecipePerformanceAsync(file); Shutdown(0); }
+            catch (Exception ex) { System.IO.File.AppendAllText(file, "ERROR " + ex + "\n"); Shutdown(1); }
+            return;
+        }
+        if (e.Args.Contains("--recipe-playback-check"))
+        {
+            ShutdownMode = ShutdownMode.OnExplicitShutdown;
+            var file = System.IO.Path.Combine(AppContext.BaseDirectory, "recipe-playback-check.txt");
+            try { await AutoWeaver.MainWindow.CheckRecipePlaybackAsync(file); Shutdown(0); }
+            catch (Exception ex) { System.IO.File.AppendAllText(file, "ERROR " + ex); Shutdown(1); }
+            return;
         }
         if (e.Args.Contains("--live-step-edit-check"))
         {
@@ -604,6 +733,80 @@ public partial class App : Application
             catch (Exception ex) { System.IO.File.AppendAllText(file, "ERROR " + ex); Shutdown(1); }
             return;
         }
+        if (e.Args.Contains("--engine-install-check"))
+        {
+            ShutdownMode = ShutdownMode.OnExplicitShutdown;
+            var file = System.IO.Path.Combine(AppContext.BaseDirectory, "engine-install-check.txt");
+            try { await Services.EngineInstallChecks.RunAsync(file); Shutdown(0); }
+            catch (Exception ex) { System.IO.File.AppendAllText(file, "ERROR " + ex); Shutdown(1); }
+            return;
+        }
+        if (e.Args.Contains("--awflow-crash-check"))
+        {
+            var after=e.Args.Contains("--after-commit");
+            if(after) Services.WorkflowDatabase.AfterCommitForTests=()=>Environment.Exit(88);
+            else Services.WorkflowDatabase.BeforeCommitForTests=()=>Environment.Exit(87);
+            if(e.Args.Contains("--migration")) Services.WorkflowDatabase.InitializeRecipes(e.Args[1]);
+            else {
+                var workflow = Services.WorkflowStore.ReadFile(e.Args[1]);
+                workflow.Steps.Clear(); workflow.Steps.Add(new() { Kind = "wait", Value = "99" });
+                Services.WorkflowDatabase.Write(e.Args[1], workflow);
+            }
+            Shutdown(1); return;
+        }
+        if (e.Args.Contains("--remote-scheduler-check"))
+        {
+            var report = System.IO.Path.Combine(AppContext.BaseDirectory, "remote-scheduler-check.txt");
+            try { await Services.RemoteSchedulerChecks.RunAsync(report); Shutdown(0); }
+            catch (Exception ex) { System.IO.File.AppendAllText(report, "ERROR " + ex); Shutdown(1); }
+            return;
+        }
+        if (e.Args.Contains("--workflow-key-worker-check"))
+        {
+            try { var request=new Services.BackgroundJobStore(e.Args[1]).ReadRequest(e.Args[2]);Shutdown(request.Workflow.Steps.Count>0?0:1); }
+            catch { Shutdown(1); }return;
+        }
+        if (e.Args.Contains("--editor-picker-check"))
+        {
+            ShutdownMode = ShutdownMode.OnExplicitShutdown;
+            try { await AutoWeaver.MainWindow.CheckEditorPickerAsync(); Shutdown(0); }
+            catch (Exception ex) { System.IO.File.WriteAllText(System.IO.Path.Combine(AppContext.BaseDirectory, "editor-picker-check.txt"), ex.ToString()); Shutdown(1); }
+            return;
+        }
+        if (e.Args.Contains("--recipe-storage-check"))
+        {
+            var report = System.IO.Path.Combine(AppContext.BaseDirectory, "recipe-storage-check.txt");
+            try { Services.RecipeStorageChecks.Run(report); Shutdown(0); }
+            catch (Exception ex) { System.IO.File.AppendAllText(report, "ERROR " + ex); Shutdown(1); }
+            return;
+        }
+        if(e.Args.Contains("--workflow-manager-ui-check")) {
+            ShutdownMode=ShutdownMode.OnExplicitShutdown;
+            var report=System.IO.Path.Combine(AppContext.BaseDirectory,"workflow-manager-ui-check.txt");
+            try{await WorkflowManagerWindow.CheckDesignAsync(report);Shutdown(0);}catch(Exception ex){System.IO.File.AppendAllText(report,"ERROR "+ex);Shutdown(1);}return;
+        }
+        if (e.Args.Contains("--workflow-manager-check"))
+        {
+            var report=System.IO.Path.Combine(AppContext.BaseDirectory,"workflow-manager-check.txt");
+            try { Services.WorkflowManagerChecks.Run(report); Shutdown(0); }
+            catch(Exception ex){System.IO.File.AppendAllText(report,"ERROR "+ex);Shutdown(1);}return;
+        }
+        if (e.Args.Contains("--workflow-database-check"))
+        {
+            ShutdownMode = ShutdownMode.OnExplicitShutdown;
+            var file = System.IO.Path.Combine(AppContext.BaseDirectory, "workflow-database-check.txt");
+            try { await Services.WorkflowDatabaseChecks.RunAsync(file, e.Args.Length == 3 ? e.Args[1] : null, e.Args.Length == 3 ? e.Args[2] : null); Shutdown(0); }
+            catch (Exception ex) { System.IO.File.AppendAllText(file, "ERROR " + ex); Shutdown(1); }
+            return;
+        }
+        if (e.Args.Contains("--workflow-file-check"))
+        {
+            ShutdownMode = ShutdownMode.OnExplicitShutdown;
+            var file = System.IO.Path.Combine(AppContext.BaseDirectory, "workflow-file-check.txt");
+            try { Services.WorkflowFileChecks.Run(file, e.Args.Length == 3 ? e.Args[1] : null, e.Args.Length == 3 ? e.Args[2] : null); Shutdown(0); }
+            catch (Exception ex) { System.IO.File.AppendAllText(file, "ERROR " + ex); Shutdown(1); }
+            return;
+        }
         if (e.Args.Contains("--workflow-integrity-check"))
         {
             ShutdownMode = ShutdownMode.OnExplicitShutdown;
@@ -871,3 +1074,5 @@ public partial class App : Application
         SingleInstance.ListenForActivation(window);
     }
 }
+
+

@@ -13,7 +13,7 @@ public sealed class StepTargetWindow : Window
     public StepTargetWindow(WorkflowStep step, Func<Task<(string Url, Services.Navigation.PageIdentity Identity)?>>? openPage = null, int relatedQuestions = 0)
     {
         SetResourceReference(StyleProperty, typeof(Window));
-        Title = "Target context & outcome"; Width = 660; Height = 780; MinHeight = 600;
+        Title = "Target Context & Outcome"; Width = 660; Height = 780; MinHeight = 600;
         WindowStartupLocation = WindowStartupLocation.CenterOwner;
         var body = new StackPanel { Margin = new Thickness(24) };
         body.Children.Add(new TextBlock { Text = "Find the right target. Verify the result.", FontSize = 21, TextWrapping = TextWrapping.Wrap });
@@ -68,7 +68,7 @@ public sealed class StepTargetWindow : Window
         body.Children.Add(new TextBlock { Text = "A missing or unverified result fails the step. The action is not repeated automatically. Fill/check/select actions also verify their resulting state.", TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 12, 0, 0) });
 
         // Repeat safety: whether a failed run may be started again automatically after this step has acted.
-        body.Children.Add(new TextBlock { Text = "If the run fails after this step", FontSize = 16, Margin = new Thickness(0, 22, 0, 4) });
+        body.Children.Add(new TextBlock { Text = "If The Run Fails After This Step", FontSize = 16, Margin = new Thickness(0, 22, 0, 4) });
         body.Children.Add(new TextBlock { TextWrapping = TextWrapping.Wrap, Opacity = .8, Text = "Scheduled runs are retried from the start when they fail. A retry could repeat this step: a second order, payment or deletion. Automatic: AutoWeaver does not retry once it has seen this step send an order-like request (POST, PUT, PATCH or DELETE; sign-in and analytics requests do not count)." });
         var repeatOptions = new[] { ((string?)null, "Automatic (recommended)"), (Services.ActionSafety.Never, "Never repeat automatically (payment, order, submission, deletion)"), (Services.ActionSafety.Safe, "Safe to repeat (searching, filtering, signing in)") };
         var repeat = new ComboBox { ItemsSource = repeatOptions.Select(o => o.Item2).ToList(), SelectedIndex = Math.Max(0, Array.FindIndex(repeatOptions, o => o.Item1 == step.Repeat)) };
@@ -82,7 +82,7 @@ public sealed class StepTargetWindow : Window
         if (isCheckpoint)
         {
             var intent = step.Intent ?? new NavigationIntent();
-            body.Children.Add(new TextBlock { Text = "When the address changes", FontSize = 16, Margin = new Thickness(0, 22, 0, 4) });
+            body.Children.Add(new TextBlock { Text = "When The Address Changes", FontSize = 16, Margin = new Thickness(0, 22, 0, 4) });
             body.Children.Add(new TextBlock { TextWrapping = TextWrapping.Wrap, Opacity = .8, Text = "Websites often change record numbers and session values in their addresses. AutoWeaver follows the page's current link and then checks that it reached the same page: the heading (or title) below must match. A page that shows something else stops the run before any action." });
             heading = Field("Expected page heading", intent.Heading);
             pageTitle = Field("Expected page title (used when there is no heading)", intent.Title);
@@ -112,8 +112,8 @@ public sealed class StepTargetWindow : Window
             if (openPage != null)
             {
                 var tools = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 14, 0, 0) };
-                var useOpen = new Button { Content = "Use the open page", Margin = new Thickness(0, 0, 8, 0), ToolTip = "Fill the heading and title from the page open in the Studio" };
-                var test = new Button { Content = "Test against the open page", ToolTip = "Shows whether the page open in the Studio would count as this destination" };
+                var useOpen = new Button { Content = "Use The Open Page", Margin = new Thickness(0, 0, 8, 0), ToolTip = "Fill the heading and title from the page open in the Studio" };
+                var test = new Button { Content = "Test Against The Open Page", ToolTip = "Shows whether the page open in the Studio would count as this destination" };
                 tools.Children.Add(useOpen); tools.Children.Add(test);
                 body.Children.Add(tools);
                 var verdict = new TextBlock { TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 10, 0, 0) };

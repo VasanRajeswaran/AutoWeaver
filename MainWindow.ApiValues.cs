@@ -1,4 +1,4 @@
-using System.Text.Json;
+﻿using System.Text.Json;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
@@ -13,10 +13,10 @@ public partial class MainWindow
         if (ApiValueButton == null) return;
         var step = CurrentEditStep;   // the running step's draft while it executes (0.20.6)
         ApiValueButton.IsEnabled = step?.SupportsApiValue == true || step?.IsApiValue == true;
-        ApiValueButton.Content = step?.IsApiValue == true ? "Edit API" : "API value";
+        ApiValueButton.Content = step?.IsApiValue == true ? "Edit API" : "API Value";
         StepValueBox.IsEnabled = step?.IsApiValue != true;
-        ApiValueHint.Text = step?.IsApiValue == true ? "A fresh value is fetched when this step runs. Fixed Value is unused."
-            : step?.SupportsApiValue == true ? "Use a fixed value, {{variable}}, or connect an endpoint." : "";
+        ApiValueHint.Text = step?.IsApiValue == true ? "This step fetches its value from the API each time it runs."
+            : step?.SupportsApiValue == true ? "Enter a value, use {{variable}}, or connect an API." : "";
         ApiValueHint.Visibility = ApiValueHint.Text.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
     }
 
@@ -24,6 +24,12 @@ public partial class MainWindow
     {
         PrepareVariableNestingMenu(e.OriginalSource);
         if (!StepsEditable && !_running) return;   // during a run the menu's Delete acts on the step right-clicked
+        if (!string.IsNullOrEmpty(_contextGroupId))
+        {
+            StepsList.SelectedItems.Clear();
+            foreach (var member in _workflow.Steps.Where(s => s.GroupId == _contextGroupId)) StepsList.SelectedItems.Add(member);
+            return;
+        }
         // Right-clicking inside a multi-selection keeps it (for Nest); elsewhere it selects just that step.
         if (ItemAt(StepsList, e.OriginalSource) is { IsSelected: false } item)
             StepsList.SelectedItem = item.DataContext;

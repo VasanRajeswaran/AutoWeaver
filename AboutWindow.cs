@@ -64,7 +64,7 @@ public sealed class AboutWindow : Window
         stack.Children.Add(status); stack.Children.Add(releases); stack.Children.Add(note);
 
         var buttons = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 10, 0, 0) };
-        var check = new Button { Content = "Check for updates", Style = (Style)Application.Current.Resources["Small"], ToolTip = "Compare this engine with the latest release on " + EngineUpdateService.RepositoryUrl };
+        var check = new Button { Content = "Check For Updates", Style = (Style)Application.Current.Resources["Small"], ToolTip = "Compare this engine with the latest release on " + EngineUpdateService.RepositoryUrl };
         var notes = new Button { Content = "Releases", Style = (Style)Application.Current.Resources["Small"], Margin = new Thickness(8, 0, 0, 0), ToolTip = EngineUpdateService.ReleasesUrl };
         notes.Click += (_, _) => OpenUrl(EngineUpdateService.ReleasesUrl);
         buttons.Children.Add(check); buttons.Children.Add(notes);

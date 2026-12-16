@@ -1,0 +1,26 @@
+AutoWeaver 0.22 — Workflow Manager
+
+Open the script/document icon in the Steps editor, next to Step Tools. The same command appears in Step Tools > Workflow Manager.
+
+Versions
+Meaningful saves retain earlier definitions inside the .awflow file. Existing surviving revisions are retained; versions already discarded by older releases cannot be recovered by this update. Folding panels or updating run summaries does not create a version. Select a version to review its steps and compare it with the current file. Rollback creates a new current save, retaining later versions. Export selected writes a separate workflow with a new workflow ID. Encrypted exports retain the same password. Stop playback/recording before rollback or changing encryption; saved history can be reviewed during playback.
+
+New saves use AWFLOW container version 2. Version 1 files are accepted and upgraded on save. Older AutoWeaver versions refuse version 2 rather than pruning its expanded history. Use 0.22 or newer on other PCs.
+
+Encryption
+Encrypt / change password protects the entire SQLite database, including all retained versions. The adjacent recovery file is encrypted too. SQLCipher 4 uses AES-256-CBC with per-page HMAC-SHA512 authentication and PBKDF2-HMAC-SHA512 (256,000 iterations). Runtime checks verify the bundled engine settings. The password must be at least 12 characters; use a unique passphrase. There is no password-reset backdoor.
+
+Save the decrypt key locally stores the password protected with Windows DPAPI for the current Windows account. It is not written in plain text to workflow metadata, schedule JSON or Jobs API messages. This key is not portable: the file can be copied, but another computer/account must supply the password again. A key left unchecked is retained only for editing in this process. New Studio runs still ask for it unless a locally saved key exists.
+
+Scheduled execution
+The scheduler has a password field. Leaving Save the decrypt key locally unchecked stores an account-protected credential for that schedule only; checking it makes the key available to all runs under this account. This is necessary for unattended execution, which cannot answer a password dialog. Missing credentials fail clearly without executing the workflow. Remote scheduling cannot set passwords over the Jobs API: configure them on the worker PC. Run the worker under the Windows account that stored its key.
+
+Forget saved keys removes this file's general and schedule-specific keys and its in-memory key. The already-open editor remains visible; close it to remove that displayed content. Future runs must be authorized again. Changing the password may require updating schedule-specific keys. Password changes and rollback are unavailable while the Studio is running or recording.
+
+Scope
+Encryption protects this workflow file, its history and its adjacent recovery copy at rest. It does not encrypt earlier independent JSON/export copies, cloud backups, screenshots, reports, browser data, Windows paging/hibernation or data already visible in an unlocked editor. Existing copies outside the selected file remain unchanged; deletion is not a secure-erase guarantee. Keep the password separately from the workflow.
+
+Implementation references
+https://learn.microsoft.com/en-us/dotnet/standard/data/sqlite/encryption
+https://www.zetetic.net/sqlcipher/design/
+The desktop uses Microsoft.Data.Sqlite.Core with the community SQLitePCLRaw.bundle_e_sqlcipher native build (not a FIPS-certified or vendor-supported commercial binary).

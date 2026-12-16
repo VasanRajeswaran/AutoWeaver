@@ -74,6 +74,46 @@ public sealed class BackgroundWorkerClient
         using var process = Process.Start(info) ?? throw new InvalidOperationException("The background worker could not start.");
     }
     public void StopWorker() => _store.RequestStop();
+    public async Task StopWorkerAndWaitAsync()
+    {
+        _store.RequestStop();
+        var deadline = DateTime.UtcNow.AddSeconds(25);
+        while (true)
+        {
+            var status = _store.GetStatus();
+            Process? owned = null;
+            try
+            {
+                if (status.ProcessId > 0 && status.ProcessId != Environment.ProcessId && status.ProcessStartedAt is { } started)
+                {
+                    try
+                    {
+                        var candidate = Process.GetProcessById(status.ProcessId);
+                        _ = candidate.SafeHandle; // Pin identity before checking or awaiting it.
+                        if (candidate.StartTime.ToUniversalTime() == started.UtcDateTime && candidate.ProcessName.Equals("AutoWeaver", StringComparison.OrdinalIgnoreCase)) owned = candidate;
+                        else candidate.Dispose();
+                    }
+                    catch (ArgumentException) { }
+                }
+                if (owned != null)
+                {
+                    try { await owned.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(20)); }
+                    catch (TimeoutException)
+                    {
+                        if (!owned.HasExited) owned.Kill(entireProcessTree: true);
+                        await owned.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(5));
+                    }
+                    return;
+                }
+                // A worker still starting may hold its lease before publishing its PID. Wait for it too.
+                using (var lease = _store.TryAcquireWorkerLease()) { if (lease != null) return; }
+                if (DateTime.UtcNow >= deadline) throw new TimeoutException("Worker stop was requested, but its process could not be verified as exited.");
+                await Task.Delay(100);
+            }
+            finally { owned?.Dispose(); }
+        }
+    }
+
     public void PauseSchedule(string workflowId) => _store.PauseSchedule(workflowId);
     public void DeleteSchedule(string workflowId) => _store.DeleteSchedule(workflowId);
     public void DeleteScheduleById(string scheduleId) => _store.DeleteScheduleById(scheduleId);

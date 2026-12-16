@@ -28,10 +28,10 @@ public sealed class KillSwitchWindow : HostableWindow
     public KillSwitchWindow()
     {
         SetResourceReference(StyleProperty, typeof(Window));
-        Title = "AutoWeaver · Network kill switch"; Width = 980; Height = 760; MinWidth = 700; MinHeight = 500; WindowStartupLocation = WindowStartupLocation.CenterOwner;
+        Title = "AutoWeaver · Network Kill Switch"; Width = 980; Height = 760; MinWidth = 700; MinHeight = 500; WindowStartupLocation = WindowStartupLocation.CenterOwner;
         var grid = new Grid { Margin = new Thickness(24, 20, 24, 20) };
         for (var i = 0; i < 5; i++) grid.RowDefinitions.Add(new RowDefinition { Height = i == 3 ? new GridLength(1, GridUnitType.Star) : GridLength.Auto });
-        var title = UiTheme.PageTitle("Network kill switch");
+        var title = UiTheme.PageTitle("Network Kill Switch");
         var hint = new TextBlock
         {
             TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 8, 0, 0), Foreground = (Brush)Application.Current.Resources["Muted"],

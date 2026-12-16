@@ -17,7 +17,7 @@ public sealed class JobsServerWindow : HostableWindow
     public JobsServerWindow()
     {
         SetResourceReference(StyleProperty, typeof(Window));
-        Title = "AutoWeaver · Jobs server"; Width = 700; Height = 820; MinWidth = 560; MinHeight = 520; WindowStartupLocation = WindowStartupLocation.CenterOwner;
+        Title = "AutoWeaver · Jobs Server"; Width = 700; Height = 820; MinWidth = 560; MinHeight = 520; WindowStartupLocation = WindowStartupLocation.CenterOwner;
         JobReportSettings settings; var readError = "";
         try { settings = JobReporting.Load(); } catch { settings = new(); readError = "The saved settings could not be read. Enter them again to replace them."; }
         var hasKey = false;
@@ -25,7 +25,7 @@ public sealed class JobsServerWindow : HostableWindow
 
         var panel = new StackPanel { Margin = new Thickness(24, 20, 24, 20) };
         Content = new ScrollViewer { Content = panel, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
-        panel.Children.Add(UiTheme.PageTitle("Jobs server"));
+        panel.Children.Add(UiTheme.PageTitle("Jobs Server"));
         panel.Children.Add(Hint("Reports each run (times, steps, run log and, if you choose, screenshots) to your AW Jobs website, and can show your upcoming scheduled runs there. Applies to studio runs and to the Server Worker."));
 
         // 1 · Connection
@@ -33,7 +33,7 @@ public sealed class JobsServerWindow : HostableWindow
         var connection = new StackPanel();
         var enabled = new CheckBox { Content = "Report runs to the jobs server", IsChecked = settings.Enabled, Margin = new Thickness(0, 0, 0, 12) };
         connection.Children.Add(enabled);
-        connection.Children.Add(Label("API endpoint (the jobs site's api.php)"));
+        connection.Children.Add(Label("API Endpoint (The Jobs Site's Api.php)"));
         var endpoint = new TextBox { Text = settings.Endpoint };
         connection.Children.Add(endpoint);
         connection.Children.Add(Label(hasKey ? "API key (saved; leave blank to keep it)" : "API key"));
@@ -79,7 +79,7 @@ public sealed class JobsServerWindow : HostableWindow
         panel.Children.Add(Boxed(shots));
 
         // 3 · Scheduled runs on the website
-        panel.Children.Add(Section("3", "Scheduled runs on the website"));
+        panel.Children.Add(Section("3", "Scheduled Runs On The Website"));
         var share = new CheckBox { Content = "Show my upcoming scheduled runs on the jobs website", IsChecked = settings.PublishSchedules };
         var shareBox = new StackPanel();
         shareBox.Children.Add(share);
@@ -87,7 +87,7 @@ public sealed class JobsServerWindow : HostableWindow
         panel.Children.Add(Boxed(shareBox));
 
         // 4 · Force runs from the website
-        panel.Children.Add(Section("4", "Force runs"));
+        panel.Children.Add(Section("4", "Force Runs"));
         var force = new StackPanel();
         var forceBanner = new ContentControl();
         var forceLine = UiTheme.Body("");
@@ -115,12 +115,12 @@ public sealed class JobsServerWindow : HostableWindow
         panel.Children.Add(Boxed(force));
 
         // 5 · Upload queue
-        panel.Children.Add(Section("5", "Upload queue"));
+        panel.Children.Add(Section("5", "Upload Queue"));
         var queue = new StackPanel();
         var status = new TextBlock { TextWrapping = TextWrapping.Wrap, Text = readError.Length > 0 ? readError : JobReporting.LastStatus + " " + SchedulePublisher.LastStatus };
         queue.Children.Add(status);
         queue.Children.Add(Hint("Reports that could not be sent stay encrypted on this computer and are retried while AutoWeaver or the Server Worker is running."));
-        var retry = new Button { Content = "Retry pending reports", HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(0, 10, 0, 0) };
+        var retry = new Button { Content = "Retry Pending Reports", HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(0, 10, 0, 0) };
         retry.Click += async (_, _) => { retry.IsEnabled = false; status.Text = "Retrying pending reports"; await JobReporting.FlushAsync(); status.Text = JobReporting.LastStatus; retry.IsEnabled = true; };
         queue.Children.Add(retry);
         panel.Children.Add(Boxed(queue));

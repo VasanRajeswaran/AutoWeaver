@@ -8,8 +8,11 @@ internal static class NestPresentation
         for (var i = 0; i < workflow.Steps.Count; i++)
         {
             var step = workflow.Steps[i];
-            step.NestHeader = ""; step.NestHidden = step.NestHeaderOnly = step.NestCollapsed = false;
-            if (!nests.TryGetValue(step.NestId, out var nest)) continue;
+            if (!nests.TryGetValue(step.NestId, out var nest))
+            {
+                step.NestHeader = ""; step.NestHidden = step.NestHeaderOnly = step.NestCollapsed = false;
+                continue;
+            }
             var first = i == 0 || workflow.Steps[i-1].NestId != step.NestId || workflow.Steps[i-1].GroupId != step.GroupId;
             step.NestCollapsed = nest.Collapsed;
             step.NestHidden = nest.Collapsed && !first;
@@ -18,6 +21,7 @@ internal static class NestPresentation
                 var count = workflow.Steps.Skip(i).TakeWhile(s => s.NestId == step.NestId && s.GroupId == step.GroupId).Count();
                 step.NestHeader = $"{nest.Name} · {StepNests.ModeName(nest.Mode)} · {count} options";
             }
+            else step.NestHeader = "";
         }
     }
 }

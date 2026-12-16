@@ -107,10 +107,10 @@ public partial class MainWindow
             }
             foreach (var schedule in candidate)
             {
-                var run = _scheduler.ClaimDue(schedule, now);
+                var run = _scheduler.ClaimDueAndPersist(schedule, now, () => _scheduleStore.Save(_schedules));
                 if (run == null) continue;
                 if (run.Message?.StartsWith("Daylight saving", StringComparison.Ordinal) == true) Log(run.Message);
-                _scheduleStore.Save(_schedules); // Persist the claim before navigation, fetching or input.
+                // ClaimDueAndPersist saved this claim before navigation, fetching or input.
                 await RunScheduledAsync(schedule, run);
                 // 0.21: runs that came due while this one ran (ticks rest during a run) start straight after it.
                 if (HoldStudioSchedules($"'{schedule.WorkflowName}'", run.StartedAt, DateTimeOffset.Now)) _scheduleStore.Save(_schedules);
@@ -143,12 +143,21 @@ public partial class MainWindow
         try
         {
             if (!SaveBeforeSwitch()) throw new InvalidOperationException("The current workflow has unsaved changes that could not be saved.");
+            using var keyScope=WorkflowKeys.Unattended(schedule.Id);
             var workflow = _store.LoadAll().SingleOrDefault(item => item.Id == schedule.WorkflowId)
                 ?? throw new InvalidOperationException("The scheduled workflow is missing or cannot be loaded.");
+            if(workflow.IsLocked) throw new InvalidOperationException("Encrypted workflow needs a saved local or schedule key.");
+            if (workflow.FilePath is { } source && WorkflowDatabase.RecipeCatalogFor(source) is { } recipeCatalog)
+                workflow = WorkflowDatabase.OpenRecipeEditor(source, recipeCatalog.DefaultRecipe);
+            var recipeOptions = new ReplayOptions { IncludePreviousRecipeVersions = schedule.IncludePreviousRecipeVersions };
+            Services.Recipes.RecipeRunPreparation.Prepare(workflow, recipeOptions);
             WorkflowStore.Validate(workflow);
             options = ScheduledOptions(workflow);
+            options.RecipeManifest = recipeOptions.RecipeManifest;
             options.TargetRuntimeSeconds = ScheduleRuntime.TargetSeconds(schedule, run.DueAt);
+            options.IncludePreviousRecipeVersions = schedule.IncludePreviousRecipeVersions;
             SetWorkflow(workflow);
+            _engine.RecipeChanged += OnRecipeChanged;
             // A due schedule starts the Studio browser; it is held until the run ends.
             using var lease = await StudioLeaseAsync("scheduled run");
             _running = true; _runCancellation = new CancellationTokenSource(); UpdateControls(); UpdateScheduleStatus();
@@ -193,6 +202,8 @@ public partial class MainWindow
         finally
         {
             stopKeys.Stop();
+            _engine.RecipeChanged -= OnRecipeChanged;
+            _engine.LiveEdits = null; _editingRun = null;
             try { if (connectionBegan) await EndRunConnectionAsync(succeeded); }
             catch (Exception ex) { Log("Scheduled run connection cleanup failed: " + ex.Message); }
             _running = false; _runCancellation?.Dispose(); _runCancellation = null; options?.Variables.Clear(); _activeSchedule = null;

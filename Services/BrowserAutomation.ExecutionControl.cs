@@ -90,7 +90,8 @@ public sealed partial class BrowserAutomation
         }
         if (Structure(candidate) == _syncedStructure)
         {
-            // Values, targets and settings only: they are on the shared step objects already.
+            // Step values are shared, but workflow-level settings belong to the editor's separate copy.
+            source.CopyInto(workflow);
             _appliedEditVersion = version;
             RememberPlanAtPause();
             return false;
@@ -114,7 +115,7 @@ public sealed partial class BrowserAutomation
     // ---------------------------------------------------------------- the run's instruction overlay
 
     /// <summary>The text of the overlay shown in the page's bottom-right corner while a Studio run is running or paused.</summary>
-    public const string RunHintText = "CTRL pause / resume  ·  ALT record here";
+    public const string RunHintText = "CTRL pause / resume  ·  ALT record here  ·  Hold WIN: nest clicks and typing";
     public event Action<bool>? RunHintChanged;
     private bool _runHint;
     public bool RunHintVisible => _runHint;

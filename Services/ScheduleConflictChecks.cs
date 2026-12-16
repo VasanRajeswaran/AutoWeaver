@@ -25,6 +25,22 @@ public static class ScheduleConflictChecks
         void Check(bool ok, string what) { if (!ok) throw new InvalidOperationException("Failed: " + what); passed.Add(what); }
 
         await ScheduleRuntimeChecks.RunAsync(passed);
+        {
+            var planner = new RandomDailyScheduler(Utc, new Random(11));
+            var schedule = Fixed("Disk recovery", 10, "10:00", "14:00");
+            planner.EnsurePlan(schedule, Morning);
+            var first = schedule.Slots[0];
+            var refused = false;
+            try { planner.ClaimDueAndPersist(schedule, Morning.AddHours(1), () => throw new IOException("Injected disk write failure")); }
+            catch (IOException) { refused = true; }
+            Check(refused && first.Status == ScheduledRunStatus.Pending && first.StartedAt == null, "A failed claim save rolls back Running and allows retry.");
+            var writes = 0;
+            var claimed = planner.ClaimDueAndPersist(schedule, Morning.AddHours(1), () => writes++);
+            Check(ReferenceEquals(claimed, first) && writes == 1 && first.Status == ScheduledRunStatus.Running, "Recovered storage persists the same slot before execution.");
+            planner.Complete(schedule, first.Id, ScheduledRunStatus.Failed, Morning.AddHours(1).AddMinutes(5));
+            Check(planner.ClaimDueAndPersist(schedule, Morning.AddHours(5), () => writes++) != null && schedule.Enabled, "A failed run does not prevent the next scheduled slot from being claimed.");
+        }
+
         await JobReportingDeliveryChecks.RunAsync(passed);
         await ForceRunChecks.RunAsync(passed);
 
@@ -196,6 +212,64 @@ public static class ScheduleConflictChecks
             var third = queue.ClaimNext(Morning.AddMinutes(90), planner);
             Check(third != null && third.Id != second.Id && queue.GetScheduleById(scheduled.Id)!.Enabled,
                 "After run two fails, the persisted worker queue starts run three without intervention.");
+        }
+
+
+        // Real persisted queue, independent instances and seeded control interleavings.
+        {
+            var root=Path.Combine(output,"concurrent-claims");var queue=new BackgroundJobStore(root);
+            for(var i=0;i<12;i++)queue.Enqueue(Request(Flow(Guid.NewGuid().ToString("N"),"Concurrent "+i)));
+            var claimed=await Task.WhenAll(Enumerable.Range(0,8).Select(_=>Task.Run(()=>new BackgroundJobStore(root).ClaimNext(Morning,new RandomDailyScheduler(Utc)))));
+            Check(claimed.Count(j=>j!=null)==1 && queue.GetJobs().Count(j=>j.Status==BackgroundJobStatus.Running)==1,"Eight independent queue clients can claim only one active job.");
+            var random=new System.Random(20261209);
+            var terminal=new HashSet<string>();
+            for(var round=0;round<12;round++) {
+                var current=queue.GetJobs().SingleOrDefault(j=>j.Status is BackgroundJobStatus.Running or BackgroundJobStatus.Paused) ?? queue.ClaimNext(Morning.AddMinutes(round),new RandomDailyScheduler(Utc));
+                if(current==null)break;
+                var id=current.Id;
+                Action[] operations=[()=>queue.PauseJob(id),()=>queue.ResumeJob(id),()=>queue.MarkPaused(id,true,Morning,TimeSpan.FromMinutes(15)),()=>queue.Cancel(id),()=>queue.Complete(id,BackgroundJobStatus.Failed,Morning.AddMinutes(round),"Fixture end")];
+                await Task.WhenAll(operations.OrderBy(_=>random.Next()).Select(operation=>Task.Run(operation)));
+                var done=queue.GetJob(id)!;
+                Check(done.Status==BackgroundJobStatus.Failed && !done.PauseRequested && done.CompletedAt!=null,"Seed 20261209 round "+round+": completion wins over stale pause/resume callbacks.");
+                Check(terminal.Add(id),"A terminal queue job is never dispatched twice (round "+round+").");
+            }
+        }
+
+        {
+            var london=TimeZoneInfo.FindSystemTimeZoneById("GMT Standard Time");
+            var spring=RandomDailyScheduler.FixedInstants([new(1,30),new(1,45)],new(2026,3,29),london);
+            Check(spring.Count==1 && spring[0].UtcDateTime.Hour==1 && spring[0].Minute==0,"Spring DST skipped times coalesce at the next valid instant.");
+            var autumn=RandomDailyScheduler.FixedInstants([new(1,30)],new(2026,10,25),london);
+            Check(autumn.Count==1 && autumn[0].UtcDateTime.Hour==0,"Autumn repeated local time selects exactly one instant.");
+            var schedule=Fixed("Clock rollback",10,"01:30");var scheduler=new RandomDailyScheduler(london);
+            var midnight=new DateTimeOffset(2026,10,25,0,0,0,TimeSpan.Zero);scheduler.EnsurePlan(schedule,midnight);
+            var claimed=scheduler.ClaimDue(schedule,midnight.AddMinutes(30));
+            Check(claimed!=null,"DST fixture actually claimed its due slot.");
+            scheduler.Complete(schedule,claimed!.Id,ScheduledRunStatus.Succeeded,midnight.AddMinutes(35));
+            Check(scheduler.ClaimDue(schedule,midnight.AddMinutes(10))==null && scheduler.ClaimDue(schedule,midnight.AddMinutes(90))==null,"Clock rollback and the repeated autumn hour cannot dispatch the completed slot again.");
+        }
+
+        // Retry state is independent of wall-clock jumps: cancellation is checked
+        // before each attempt, including after a callback asks to retry.
+        {
+            using var stop=new CancellationTokenSource();stop.Cancel();var calls=0;var refused=false;
+            try{await ScheduledRunRetry.RunAsync(3,(_,_)=>{calls++;return Task.FromResult(true);},stop.Token);}catch(OperationCanceledException){refused=true;}
+            Check(refused&&calls==0,"A cancelled retry loop never starts its first attempt.");
+        }
+        {
+            using var stop=new CancellationTokenSource();var calls=0;var refused=false;
+            try{await ScheduledRunRetry.RunAsync(3,(_,_)=>{calls++;stop.Cancel();return Task.FromResult(true);},stop.Token);}catch(OperationCanceledException){refused=true;}
+            Check(refused&&calls==1,"Cancellation between attempts prevents a second dispatch.");
+        }
+        {
+            var calls=0;var exhausted=false;
+            try{await ScheduledRunRetry.RunAsync(2,(_,_)=>{calls++;return Task.FromResult(true);},CancellationToken.None);}catch(InvalidOperationException){exhausted=true;}
+            Check(exhausted&&calls==2,"An exhausted retry budget reports failure after exactly its allowed attempts.");
+            calls=0;await ScheduledRunRetry.RunAsync(2,(_,_)=>{calls++;return Task.FromResult(calls<2);},CancellationToken.None);
+            Check(calls==2,"A final successful attempt completes without another retry.");
+            calls=0;var propagated=false;
+            try{await ScheduledRunRetry.RunAsync(3,(_,_)=>{calls++;throw new IOException("Fixture failure");},CancellationToken.None);}catch(IOException){propagated=true;}
+            Check(propagated&&calls==1,"An unexpected callback error is propagated without automatic redispatch.");
         }
 
         // ---------------------------------------------------------------- the person's own schedules (read-only copies)

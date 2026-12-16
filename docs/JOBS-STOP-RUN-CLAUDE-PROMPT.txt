@@ -1,0 +1,31 @@
+Update the LIVE Task Runs / AW Jobs server to support stopping active AutoWeaver runs (desktop 0.22.11). Preserve the live scheduler and reporting features. Do not deploy the older C:\Users\Vasan\jobs folder over the live site.
+
+The existing authenticated POST api.php?action=scheduler_sync connection carries this command. No inbound connection to Windows is needed. AutoWeaver continues to use the existing reporting API key in Authorization: Bearer <key>.
+
+Return queued commands inside the existing {"commands":[...]} response (maximum 20 commands, 1 MiB). Stop command shape:
+{
+  "id": "<new command UUID>",
+  "agent_id": "<installation agent_id from its snapshot>",
+  "operation": "stop_run",
+  "job_id": "<active_runs.id OR active_runs.report_job_id>",
+  "expires_at": "<UTC ISO-8601 expiry>"
+}
+Use a short expiry, such as 2 minutes. Preserve the exact command bytes on redelivery; never reuse an ID for changed content. Use the existing tenant authorization, login and CSRF protections for the dashboard Stop action. Do not expose the reporting key to frontend JavaScript.
+
+The active_runs snapshot now supports both worker and Studio executions:
+- id: worker queue job ID, or Studio report job ID.
+- report_job_id: Jobs report ID, nullable before a worker report is registered. Match this to report cards. Do NOT assume the worker queue ID equals the report ID.
+- execution_mode: "worker" or "studio".
+- schedule_id: existing worker schedule ID or null.
+- workflow_name, status: existing fields. Studio currently publishes Running while active, including local pauses; do not infer whether its local editor is paused.
+- can_stop, can_pause, can_resume: capability flags. Studio supports remote STOP, but not remote pause/resume in this change. Worker supports the existing pause/resume controls.
+
+Show Stop on the active report card and Scheduler active-run list when can_stop is true. Bind the action to the installation and that exact active ID; never choose a run merely by workflow name. If an installation is offline or the run is no longer active, show that state; never substitute the next run.
+
+The app sends scheduler_enabled=false when schedule publishing is disabled. In that case workflows and schedules are empty, but active-run control and command receipts still work. Treat this as disabled management, NOT deletion of saved server schedule records. Hide schedule editing in this state. Never remove a job report because it disappears from active_runs.
+
+Command results continue to use status=applied or rejected. For stop_run, applied means the cancellation request reached the active execution/queue; the message begins "Stop requested". Show "Stopping…" and await the normal final report with status=cancelled. Do NOT change a report to cancelled merely because a command was queued or acknowledged. A run that finished just before the stop may remain successful. Stopping does not undo previously completed website actions.
+
+While active runs exist, the app targets a sync every 5 seconds (network delay/backoff may extend this). Offline devices cannot be stopped instantly. Existing reporting and final screenshots remain unchanged. An unavailable final screenshot must not block final status/metadata delivery.
+
+Tests required: stop a Studio report by report ID; stop a worker report whose report ID differs from its queue ID; paused worker cancellation; duplicate command delivery; wrong installation; expired command; already-finished run; multiple installations/runs without cross-cancellation; schedule publishing disabled; offline/expiry behavior; receipt then final cancelled report. Keep the current live site backups. Test locally first. Report separately whether a real updated Windows installation has completed an end-to-end exchange.

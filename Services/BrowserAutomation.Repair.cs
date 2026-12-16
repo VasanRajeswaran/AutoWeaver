@@ -37,6 +37,9 @@ public sealed partial class BrowserAutomation
 
     private sealed class RepairSession(WorkflowStep position, string reason)
     {
+        public bool SideRecipe { get; set; }
+        public string? EntrySignature { get; set; }
+        public string StartUrl { get; set; } = "about:blank";
         public WorkflowStep Position { get; set; } = position;
         public string Reason { get; } = reason;
         public RepairPhase Phase { get; set; } = RepairPhase.AwaitingAcknowledgement;
@@ -85,6 +88,16 @@ public sealed partial class BrowserAutomation
     /// <summary>Raised when a repair changed the workflow, before the run continues.</summary>
     public event Action<RepairOutcome>? RepairCompleted;
 
+    public bool RecordingSideRecipe => _repair?.SideRecipe == true;
+    internal event Action<Recipes.RecipeRecording>? SideRecipeRecorded;
+    internal async Task AcknowledgeSideRecipeAsync()
+    {
+        if (_repair is not { Phase: RepairPhase.AwaitingAcknowledgement } session) return;
+        var page = await CaptureRecipePageCoreAsync(_runCancellation?.Token ?? CancellationToken.None);
+        if (!page.Ready) throw new InvalidOperationException("Wait until the page finishes loading before recording a side recipe.");
+        session.SideRecipe = true; session.EntrySignature = Recipes.RecipeRecoveryCoordinator.Signature(page); session.StartUrl = CurrentUrl;
+        session.Command.TrySetResult(RepairCommand.Acknowledge);
+    }
     /// <summary>The user has seen the warning: turn recording on so they can show what the website needs now.</summary>
     public void AcknowledgeRepair() { if (_repair is { Phase: RepairPhase.AwaitingAcknowledgement } session) session.Command.TrySetResult(RepairCommand.Acknowledge); }
     /// <summary>Run the paused step again without recording, for example after editing it or once a slow page has loaded.</summary>
@@ -155,7 +168,7 @@ public sealed partial class BrowserAutomation
                 // Set before recording starts, so an action that arrives during start-up is already counted.
                 IsInserting = true;
                 session.Phase = RepairPhase.Recording;
-                try { await StartRecordingAsync(); }
+                try { await StartRecordingAsync(includeStartingPage: !session.SideRecipe); }
                 catch (Exception ex) when (ex is not OperationCanceledException)
                 {
                     IsInserting = false;
@@ -191,8 +204,20 @@ public sealed partial class BrowserAutomation
             if (session.ResumeRequested)
             {
                 var nearest = RepairWatch.NearestReady(ready);
+                if (nearest < 0 && session.SideRecipe)
+                {
+                    session.ResumeRequested = false;
+                    Log?.Invoke("No original continuation is ready yet. Keep recording the side recipe until the original target or a later recorded target is available.");
+                    await session.WaitAsync(400, ct); continue;
+                }
                 if (nearest < 0) Log?.Invoke("No upcoming step was found on this page. Continuing at the paused step.");
                 return nearest >= 0 ? candidates[nearest].Step : null;
+            }
+            if (session.SideRecipe)
+            {
+                var sideStatus = new RepairStatus(RepairPhase.Recording, session.Position, session.Reason);
+                if (sideStatus != shown) { shown = sideStatus; RepairChanged?.Invoke(sideStatus); }
+                await session.WaitAsync(400, ct); continue;
             }
             if (session.KeepRecordingRequested) { session.KeepRecordingRequested = false; watch.KeepRecording(clock.Elapsed); }
             var state = watch.Observe(new RepairObservation(clock.Elapsed, ready, busy, session.UserActions, idle));
@@ -271,6 +296,20 @@ public sealed partial class BrowserAutomation
         var pending = PendingSteps(workflow, nestChoices);
         var resumeAt = target != null && pending.Contains(target) ? target : pending.FirstOrDefault();
         IReadOnlyList<WorkflowStep> skipped = resumeAt == null ? [] : RepairPlanner.ExpandSkippedNests(workflow, RepairPlanner.Skipped(pending, resumeAt));
+        if (session.SideRecipe)
+        {
+            if (resumeAt == null || session.Recorded.Count == 0) throw new InvalidOperationException("Record a repair action and verify an original continuation before saving the side recipe.");
+            var recording = new Recipes.RecipeRecording { SideRecipe = true, EntrySignature = session.EntrySignature, StartUrl = session.StartUrl,
+                Steps = new(session.Recorded.Select(s => JsonSerializer.Deserialize<WorkflowStep>(JsonSerializer.Serialize(s))!)) };
+            foreach (var recorded in recording.Steps) { recorded.GroupId = ""; recorded.NestId = ""; }
+            recording.Validate();
+            if (SideRecipeRecorded == null) throw new InvalidOperationException("No workflow file is available to save the side recipe.");
+            SideRecipeRecorded.Invoke(recording);
+            foreach (var skippedStep in skipped) { _completedIterationSteps.Add(skippedStep.Id); report(skippedStep, "Skipped", "Replaced for this run by a recorded side recipe."); }
+            foreach (var recorded in session.Recorded) report(recorded, "Passed", "Performed while recording a side recipe; not replayed in this run.");
+            Log?.Invoke("Side recipe saved. Continuing the original recipe at its verified target.");
+            return new RepairResult(true, actionPerformed);
+        }
         foreach (var step in skipped)
         {
             step.Enabled = false; step.Status = "Disabled · website changed";

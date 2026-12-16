@@ -6,7 +6,7 @@ namespace AutoWeaver.Services;
 public enum CleanupConfidence { High, Medium }
 
 /// <summary>One step "Clean Up Steps" proposes to remove (or, for a wait, to merge into the wait before it).</summary>
-public sealed record CleanupSuggestion(string StepId, int StepIndex, string Rule, string Reason, CleanupConfidence Confidence, string? MergeIntoId = null);
+public sealed record CleanupSuggestion(string StepId, int StepIndex, string Rule, string Reason, CleanupConfidence Confidence, string? MergeIntoId = null, bool CanRemove = true);
 
 /// <summary>
 /// "Clean Up Steps": finds recorded steps that do not affect the workflow (extra scrolls, a click into a text box with
@@ -169,8 +169,26 @@ public static class WorkflowCleanup
         return found.Values.OrderBy(s => s.StepIndex).ToList();
     }
 
+    public const string RecordedScroll = "Recorded scrolls";
+    /// <summary>Explicit review includes every scroll, even terminal, disabled and nested scrolls.</summary>
+    public static IReadOnlyList<CleanupSuggestion> Review(Workflow workflow)
+    {
+        var context = new Context(workflow);
+        var result = Analyze(workflow).Where(s => workflow.Steps[s.StepIndex].Kind != "scroll").ToList();
+        for (var i = 0; i < workflow.Steps.Count; i++)
+        {
+            if (workflow.Steps[i].Kind != "scroll") continue;
+            var removable = context.ScrollRemovable(i);
+            result.Add(new(workflow.Steps[i].Id, i, RecordedScroll,
+                removable ? "Replay brings the next element into view automatically. Select to remove this recorded scroll; review pages that load content only when scrolled."
+                : "Referenced by workflow logic or contains additional actions. Edit those dependencies before removing this scroll.",
+                CleanupConfidence.Medium, CanRemove: removable));
+        }
+        return result.OrderBy(s => s.StepIndex).ToList();
+    }
+
     /// <summary>Exactly what Apply changed, to put it back.</summary>
-    public sealed record Snapshot(IReadOnlyList<WorkflowStep> Steps, IReadOnlyList<StepGroup> Groups, IReadOnlyDictionary<WorkflowStep, int> Delays, int Removed);
+    public sealed record Snapshot(IReadOnlyList<WorkflowStep> Steps, IReadOnlyList<StepGroup> Groups, IReadOnlyList<StepNest> Nests, IReadOnlyDictionary<WorkflowStep, int> Delays, int Removed);
 
     /// <summary>
     /// Removes the chosen steps (a wait suggestion merges its time into the wait before it). The first step of a group is
@@ -180,9 +198,17 @@ public static class WorkflowCleanup
     {
         var before = workflow.Steps.ToList();
         var groups = workflow.Groups.ToList();
+        var nests = workflow.Nests.ToList();
         var delays = new Dictionary<WorkflowStep, int>();
         var removed = 0;
-        var list = chosen.ToList();
+        var list = chosen.Where(s => s.CanRemove).DistinctBy(s => s.StepId).ToList();
+        // Recording or a live edit can change a step while the review dialog is open. Validate
+        // the whole selection again before removing anything, including new logic dependencies.
+        var current = (list.Any(s => s.Rule == RecordedScroll) ? Review(workflow) : Analyze(workflow))
+            .Where(s => s.CanRemove).Select(s => (s.StepId, s.Rule)).ToHashSet();
+        if (list.Any(s => !current.Contains((s.StepId, s.Rule))))
+            throw new InvalidOperationException("The workflow changed while cleanup was open. Review cleanup again; no steps were removed.");
+        var explicitScrolls = list.Where(s => s.Rule == RecordedScroll).Select(s => s.StepId).ToHashSet();
         // Movement invariant (class remarks): a chosen scroll whose destination is also chosen (a hover with nothing
         // after it, another scroll …) stays, so removing steps never removes the movement to a later target.
         var going = new HashSet<WorkflowStep>(list.Select(c => before.FirstOrDefault(s => s.Id == c.StepId)).OfType<WorkflowStep>(), ReferenceEqualityComparer.Instance);
@@ -191,7 +217,7 @@ public static class WorkflowCleanup
             changed = false;
             var kept = new HashSet<WorkflowStep>(before.Where(s => !going.Contains(s)), ReferenceEqualityComparer.Instance);
             for (var i = before.Count - 1; i >= 0; i--)
-                if (going.Contains(before[i]) && LostMovement(before, i, kept) != null) { going.Remove(before[i]); kept.Add(before[i]); changed = true; }
+                if (going.Contains(before[i]) && !explicitScrolls.Contains(before[i].Id) && LostMovement(before, i, kept) != null) { going.Remove(before[i]); kept.Add(before[i]); changed = true; }
         }
         foreach (var suggestion in list)
         {
@@ -205,7 +231,7 @@ public static class WorkflowCleanup
             workflow.Steps.Remove(step); removed++;
         }
         StepGrouping.Prune(workflow);
-        return new(before, groups, delays, removed);
+        return new(before, groups, nests, delays, removed);
     }
 
     /// <summary>Puts back the exact step list, groups and wait times from before Apply.</summary>
@@ -221,6 +247,7 @@ public static class WorkflowCleanup
             if (at < 0) workflow.Steps.Insert(i, step); else workflow.Steps.Move(at, i);
         }
         workflow.Groups.Clear(); workflow.Groups.AddRange(snapshot.Groups);
+        workflow.Nests.Clear(); workflow.Nests.AddRange(snapshot.Nests);
         foreach (var (step, delay) in snapshot.Delays) step.DelayMs = delay;
     }
 
@@ -327,6 +354,8 @@ public static class WorkflowCleanup
             for (var i = 0; i < steps.Count; i++)
                 if (steps[i].GroupId.Length > 0 && flowGroups.Contains(steps[i].GroupId)) _block[i] = "group:" + steps[i].GroupId.ToLowerInvariant();
         }
+
+        public bool ScrollRemovable(int index) => !_protected.Contains(index) && _block[index].Length == 0 && !Annotated(_workflow.Steps[index]);
 
         public bool Removable(int index, IEnumerable<int> evidence)
         {

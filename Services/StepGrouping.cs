@@ -23,8 +23,8 @@ public static partial class StepGrouping
     /// <summary>The group colour at low opacity (#AARRGGBB), for tinting a whole step row.</summary>
     public static string Tint(string color) => color.Length == 7 ? "#1F" + color[1..] : color;
     /// <summary>The group header's gradient (0.20.6): lighter at the top, a little darker at the bottom.</summary>
-    public static string HeaderTop(string color) => color.Length == 7 ? "#40" + color[1..] : color;
-    public static string HeaderBottom(string color) => color.Length == 7 ? "#14" + color[1..] : color;
+    public static string HeaderTop(string color) => color.Length == 7 ? "#88" + color[1..] : color;
+    public static string HeaderBottom(string color) => color.Length == 7 ? "#55" + color[1..] : color;
 
     /// <summary>The unbroken run of <paramref name="first"/>'s group that starts at that step.</summary>
     public static List<WorkflowStep> RunFrom(Workflow workflow, WorkflowStep first)

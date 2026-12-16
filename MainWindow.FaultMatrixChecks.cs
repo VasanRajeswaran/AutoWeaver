@@ -108,6 +108,8 @@ public partial class MainWindow
             new("click", "target below the fold, no recorded scroll: scrolls itself, submits once", "below", m => Flow(m, Submit()), true, Submits: 1),
             new("click", "page zoomed 175 %: submits once", "zoom", m => Flow(m, Submit()), true, Submits: 1),
             new("click", "target two frames deep (frame chain): submits once", "frames", m => { var s = Submit(); s.Context = new BrowserStepContext { Frames = ["#outer", "#inner"] }; s.Candidates = []; return Flow(m, s); }, true, Submits: 1),
+            new("click", "outer and inner frames are replaced while waiting: fresh frame chain submits once", "frames-replaced", m => { var s=Submit(timeout:8000);s.Context=new(){Frames=["#outer","#inner"]};s.Candidates=[];return Flow(m,s);},true,Submits:1,Verify:()=>site.Requests.Any(r=>r.Target.Contains("frame-inner?replaced=1"))?"":"replacement frame fixture never loaded"),
+            new("click", "rapid SPA route changes and delayed target: final control submits once", "spa-changing", m=>Flow(m,Submit(timeout:8000)),true,Submits:1,Verify:()=>site.Requests.Any(r=>r.Target.Contains("api/phase-ready"))?"":"SPA fixture never reached final phase"),
             new("click", "target rendered after 2.5 s (timeout 6 s): waits, submits once", "delayed", m => Flow(m, Submit(timeout: 6000)), true, Submits: 1),
             new("click", "target rendered after 9 s (timeout 3 s): fails, nothing submitted", "late", m => Flow(m, Submit(timeout: 3000)), false, Submits: 0),
             new("click", "slow response (4 s) with a response check: waits, submits once", "slow", m => Flow(m, Submit(outcome: Response("/api/submit"))), true, Submits: 1),

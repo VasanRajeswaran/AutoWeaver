@@ -45,23 +45,6 @@ public partial class MainWindow
         // that its text box lost focus. Clicking away saves the name, like renaming a file in Explorer.
         AddHandler(PreviewMouseDownEvent, new MouseButtonEventHandler(RenameClickAway), true);
         SourceInitialized += (_, _) => System.Windows.Interop.HwndSource.FromHwnd(new System.Windows.Interop.WindowInteropHelper(this).Handle)?.AddHook(RenameFocusHook);
-        // The steps toolbar gained the Step tools button: when the side panel is too narrow for every button, "Add step"
-        // shows only its icon (with a tooltip and the same accessible name) instead of covering "Move up".
-        AutomationProperties.SetName(AddButton, "Add step");
-        if (AddButton.Parent is DockPanel toolbar && toolbar.Children.OfType<StackPanel>().FirstOrDefault() is { } tools
-            && (AddButton.Content as Panel)?.Children.OfType<TextBlock>().FirstOrDefault() is { } addLabel)
-        {
-            void Fit()
-            {
-                tools.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
-                var labelWidth = addLabel.Visibility == Visibility.Visible ? 0 : MeasureText(addLabel);
-                AddButton.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
-                var compact = toolbar.ActualWidth > 0 && AddButton.DesiredSize.Width + labelWidth + tools.DesiredSize.Width + 4 > toolbar.ActualWidth;
-                addLabel.Visibility = compact ? Visibility.Collapsed : Visibility.Visible;
-                AddButton.ToolTip = compact ? "Add step" : null;
-            }
-            toolbar.SizeChanged += (_, _) => Fit();
-        }
         StepsList.PreviewKeyDown += (_, e) =>
         {
             if (e.Key != Key.F2 || Keyboard.Modifiers != ModifierKeys.None || e.OriginalSource is TextBox) return;
@@ -199,10 +182,33 @@ public partial class MainWindow
     /// <summary>Why a step tool cannot be used now, or null when it can.</summary>
     private string? StepToolBlocked()
     {
-        if (_running || _engine.IsRecording || _debugSession) return "Finish recording or stop the run first.";
+        if (_closing) return "The app is closing.";
         if (!_ready) return "The Studio is still starting.";
         if (_workflow.Steps.Count == 0) return "There are no steps yet. Record or add steps first.";
         return null;
+    }
+
+    private void NormalizeStepDelays()
+    {
+        if (StepToolBlocked() is { } blocked) { Log(blocked); return; }
+        var original = _workflow;
+        var dialog = new NormalizeDelayWindow(_workflow.Steps.Count) { Owner = this };
+        if (dialog.ShowDialog() != true || StepToolBlocked() != null || !ReferenceEquals(original, _workflow)) return;
+        Keyboard.ClearFocus();
+        ApplyNormalizedDelays(dialog.DelayMs);
+        Log($"Set the delay of all {_workflow.Steps.Count} steps to {dialog.DelayMs:N0} ms. Save the workflow to keep this change.");
+        UpdateControls();
+    }
+
+    internal void ApplyNormalizedDelays(int milliseconds)
+    {
+        if (milliseconds is < 0 or > 3600000) throw new ArgumentOutOfRangeException(nameof(milliseconds));
+        // A draft of the executing step may contain a prior delay edit. Normalize that too, otherwise
+        // the draft would put its older value back after the action finishes.
+        Keyboard.ClearFocus();
+        if (_draftFor != null && _workflow.Steps.Contains(_draftFor) && _draft != null) _draft.DelayMs = milliseconds;
+        foreach (var step in _workflow.Steps) step.DelayMs = milliseconds;
+        _dirty = true;
     }
 
     internal ContextMenu BuildStepToolsMenu()
@@ -218,7 +224,10 @@ public partial class MainWindow
             item.Click += (_, _) => click();
             return item;
         }
+        menu.Items.Add(Item("Workflow Manager…", "workflow_script", "Versions, rollback, export and encryption", () => WorkflowManager_Click(this,new RoutedEventArgs()), null));
         var blocked = StepToolBlocked();
+        menu.Items.Add(Item("Normalize Delay In All Steps…", "timer_20_regular",
+            "Set the delay of every step, including disabled and nested steps, to the same number of milliseconds.", NormalizeStepDelays, blocked));
         var groupBlocked = blocked;
         var recordedViewport = RecordedViewport.Infer(_workflow);
         var adapt = Item("Adapt Viewport", "settings_20_regular",
@@ -227,6 +236,10 @@ public partial class MainWindow
         adapt.IsCheckable = true; adapt.IsChecked = _workflow.AdaptedViewport != null;
         if ((_workflow.AdaptedViewport ?? recordedViewport) is { } size) adapt.InputGestureText = $"{size.Width} × {size.Height}";
         menu.Items.Add(adapt);
+        menu.Items.Add(Item("Enable Auto Rotate For All Nests", "arrow_shuffle_20_regular",
+            "Enable Auto Rotate Nesting if not found for every nest. Save the workflow to keep it.",
+            () => { foreach (var nest in _workflow.Nests) nest.ChooseAvailable = true; _dirty = true; RefreshNests(); Log("Auto Rotate enabled for every nest. Save the workflow to keep this change."); },
+            blocked ?? (_workflow.Nests.Count == 0 ? "This workflow has no nests." : null)));
         menu.Items.Add(new Separator());
         menu.Items.Add(Item("Auto _Group Steps By Page", "tabs_20_regular",
             "Rebuild page groups from the recorded page changes and refresh their colours, even when already grouped. Actions and nests stay in order; groups used by workflow logic are preserved.",
@@ -255,13 +268,13 @@ public partial class MainWindow
     private void WarnUnadaptedViewport()
     {
         if (_workflow.AdaptedViewport != null || RecordedViewport.Infer(_workflow) is not { } size) return;
-        var dialog = new Window { Owner = this, Title = "Adapt recorded viewport", Width = 490, SizeToContent = SizeToContent.Height,
+        var dialog = new Window { Owner = this, Title = "Adapt Recorded Viewport", Width = 490, SizeToContent = SizeToContent.Height,
             ResizeMode = ResizeMode.NoResize, WindowStartupLocation = WindowStartupLocation.CenterOwner, ShowInTaskbar = false };
         var content = new StackPanel { Margin = new Thickness(22) };
         content.Children.Add(new TextBlock { Text = $"This workflow was recorded mostly at {size.Width} × {size.Height}, but its viewport is not adapted. A smaller server display or closing RDP can change the page layout.\n\nUse the recorded size for background and scheduled runs? Save the workflow afterwards to keep the setting.", TextWrapping = TextWrapping.Wrap });
         var buttons = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0,18,0,0) };
-        var keep = new Button { Content = "Keep current behaviour", Margin = new Thickness(0,0,8,0), IsCancel = true };
-        var apply = new Button { Content = "Adapt now", IsDefault = true };
+        var keep = new Button { Content = "Keep Current Behaviour", Margin = new Thickness(0,0,8,0), IsCancel = true };
+        var apply = new Button { Content = "Adapt Now", IsDefault = true };
         keep.Click += (_,_) => dialog.DialogResult = false;
         apply.Click += (_,_) => dialog.DialogResult = true;
         buttons.Children.Add(keep); buttons.Children.Add(apply); content.Children.Add(buttons); dialog.Content = content;
@@ -276,7 +289,7 @@ public partial class MainWindow
         var rebuild = eligible == null;
         var change = StepGrouping.Begin(_workflow, rebuild ? GroupChangeKind.Assign : GroupChangeKind.AutoGroup, rebuild ? _workflow.Steps : null);
         var result = rebuild ? StepPageGrouping.Rebuild(_workflow) : StepPageGrouping.Apply(_workflow, eligible);
-        if (result.StepsGrouped == 0) { Log("Auto grouping" + trigger + ": no eligible display groups; groups used by workflow logic are kept."); return; }
+        if (result.StepsGrouped == 0) { Log("Auto Grouping" + trigger + ": no eligible display groups; groups used by workflow logic are kept."); return; }
         if (!CommitGroups(change)) return;
         foreach (var group in result.Created) ObserveGroup(group);
         ForgetAutoGroupUndo();
@@ -311,7 +324,7 @@ public partial class MainWindow
     internal async Task CleanUpStepsAsync()
     {
         if (StepToolBlocked() is { } blocked) { Log(blocked); return; }
-        var suggestions = WorkflowCleanup.Analyze(_workflow);
+        var suggestions = WorkflowCleanup.Review(_workflow);
         IReadOnlyList<CleanupSuggestion>? chosen;
         if (CleanupChooserForChecks != null) chosen = CleanupChooserForChecks(suggestions);
         else
@@ -482,12 +495,37 @@ public partial class MainWindow
         if (box.IsKeyboardFocusWithin) StepsList.Focus();
     }
 
-    /// <summary>The width a collapsed TextBlock (plus its margin) takes when shown.</summary>
-    private static double MeasureText(TextBlock text)
+    // The eight middle commands share the remaining space. At the minimum
+    // panel width their targets still have at least 24 device-independent pixels.
+    private void StepCommandBar_SizeChanged(object sender, SizeChangedEventArgs e)
     {
-        var copy = new TextBlock { Text = text.Text, FontSize = text.FontSize, FontFamily = text.FontFamily, FontWeight = text.FontWeight };
-        copy.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
-        return copy.DesiredSize.Width + text.Margin.Left + text.Margin.Right;
+        if (!e.WidthChanged || e.NewSize.Width <= 0) return;
+        var width = e.NewSize.Width;
+        var labelAdd = width >= 330;
+        var labelTools = width >= 410;
+        CreateSlot.Width = new GridLength(labelAdd ? 84 : 26);
+        ToolsSlot.Width = new GridLength(labelTools ? 80 : 30);
+        AddButton.Content = labelAdd ? "Add Step" : null;
+        StepToolsButton.Content = labelTools ? "Tools" : null;
+        var labelPlayback = width >= 520;
+        var labelNests = width >= 630;
+        PlaybackSlot.Width = labelPlayback ? new GridLength(168) : new GridLength(2, GridUnitType.Star);
+        NestSlotWidth.Width = labelNests ? new GridLength(150) : new GridLength(2, GridUnitType.Star);
+        RunSingleCommand.Content = labelPlayback ? "Run Step" : null;
+        RunFromCommand.Content = labelPlayback ? "Run From" : null;
+        NestButton.Content = labelNests ? "Nest" : null;
+        UnnestButton.Content = labelNests ? "Unnest" : null;
+        TestTarget.Width = PickTarget.Width = width < 330 ? 32 : double.NaN;
+        TestTarget.Content = width < 330 ? null : "Test";
+        PickTarget.Content = width < 330 ? null : "Pick";
+    }
+
+    // File controls remain visible when the Steps tab is inactive.
+    private void EditorHeader_SizeChanged(object sender, SizeChangedEventArgs e)
+    {
+        if (!e.WidthChanged || e.NewSize.Width <= 0) return;
+        SaveEditorButton.Content = e.NewSize.Width >= 310 ? "Save" : null;
+        SaveEditorButton.Width = e.NewSize.Width >= 310 ? double.NaN : 32;
     }
 
     private static IEnumerable<T> Descendants<T>(DependencyObject root) where T : DependencyObject
@@ -512,22 +550,22 @@ public sealed class CleanupWindow : Window
     {
         var muted = (Brush)Application.Current.Resources["Muted"];
         SetResourceReference(StyleProperty, typeof(Window));
-        Title = "AutoWeaver · Clean up workflow"; Width = 640; Height = suggestions.Count == 0 ? double.NaN : 560; MinHeight = 240;
+        Title = "AutoWeaver · Clean Up Workflow"; Width = 640; Height = suggestions.Count == 0 ? double.NaN : 640; MinHeight = suggestions.Count == 0 ? 160 : 320;
         SizeToContent = suggestions.Count == 0 ? SizeToContent.Height : SizeToContent.Manual;
         WindowStartupLocation = WindowStartupLocation.CenterOwner; ShowInTaskbar = false;
-        var root = new DockPanel { Margin = new Thickness(24, 20, 24, 20) };
+        var root = new DockPanel { Margin = new Thickness(24, 20, 24, 20), LastChildFill = true };
         var top = new StackPanel();
-        top.Children.Add(UiTheme.PageTitle("Clean up workflow"));
+
         top.Children.Add(new TextBlock
         {
             Text = suggestions.Count == 0 ? "No unnecessary steps found." :
-                "These recorded steps do not seem to affect the workflow. Ticked steps are removed when you choose Remove; the rest stay. Suggestions marked Check first are not ticked: look at them before removing. Select a row to see the step in the list.",
+                "Review suggestions by category. All recorded scrolls are listed, including nested steps. Select the steps to remove, then apply once. Undo cleanup restores the original steps.",
             Foreground = suggestions.Count == 0 ? (Brush)Application.Current.Resources["Text"] : muted, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 6, 0, 12)
         });
         DockPanel.SetDock(top, Dock.Top); root.Children.Add(top);
 
         var buttons = new DockPanel { Margin = new Thickness(0, 14, 0, 0) };
-        var right = new StackPanel { Orientation = Orientation.Horizontal };
+        var right = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Top, HorizontalAlignment = HorizontalAlignment.Right };
         var cancel = new Button { Content = suggestions.Count == 0 ? "Close" : "Cancel", IsCancel = true, Margin = new Thickness(0, 0, 8, 0) };
         right.Children.Add(cancel);
         if (suggestions.Count > 0)
@@ -536,9 +574,9 @@ public sealed class CleanupWindow : Window
             _apply.Click += (_, _) => { if (Chosen.Count > 0) DialogResult = true; };
             right.Children.Add(_apply);
             var bulk = new StackPanel { Orientation = Orientation.Horizontal };
-            var all = new Button { Content = "Select _all", Margin = new Thickness(0, 0, 8, 0) };
-            var none = new Button { Content = "Select _none" };
-            all.Click += (_, _) => { foreach (var row in _rows) row.Box.IsChecked = true; };
+            var all = new Button { Content = "Select _All", Margin = new Thickness(0, 0, 8, 0) };
+            var none = new Button { Content = "Select _None" };
+            all.Click += (_, _) => { foreach (var row in _rows.Where(r => r.Box.IsEnabled)) row.Box.IsChecked = true; };
             none.Click += (_, _) => { foreach (var row in _rows) row.Box.IsChecked = false; };
             bulk.Children.Add(all); bulk.Children.Add(none);
             buttons.Children.Add(bulk);
@@ -551,12 +589,20 @@ public sealed class CleanupWindow : Window
             var list = new ListBox { BorderThickness = new Thickness(1), HorizontalContentAlignment = HorizontalAlignment.Stretch };
             AutomationProperties.SetName(list, "Steps that can be removed");
             ScrollViewer.SetHorizontalScrollBarVisibility(list, ScrollBarVisibility.Disabled);
-            foreach (var suggestion in suggestions)
+            foreach (var section in suggestions.GroupBy(s => s.Rule))
+            {
+                var heading = new StackPanel { Margin = new Thickness(2, 10, 2, 5) };
+                heading.Children.Add(UiTheme.SectionTitle($"{section.Key} · {section.Count()}"));
+                var select = new Button { Content = section.Key == WorkflowCleanup.RecordedScroll ? "Select all scrolls" : "Select this category", HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(0,4,0,4) };
+                select.Click += (_, _) => { foreach (var row in _rows.Where(r => r.Suggestion.Rule == section.Key && r.Box.IsEnabled)) row.Box.IsChecked = true; };
+                heading.Children.Add(select);
+                list.Items.Add(new ListBoxItem { Content = heading, Focusable = false });
+            foreach (var suggestion in section)
             {
                 var step = workflow.Steps.FirstOrDefault(s => s.Id == suggestion.StepId);
                 var number = workflow.Steps.IndexOf(step!) + 1;
                 var what = suggestion.MergeIntoId != null ? "Merge" : "Remove";
-                var box = new CheckBox { IsChecked = suggestion.Confidence == CleanupConfidence.High, VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(0, 2, 8, 0) };
+                var box = new CheckBox { IsEnabled = suggestion.CanRemove, IsChecked = suggestion.CanRemove && suggestion.Confidence == CleanupConfidence.High, VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(0, 2, 8, 0) };
                 AutomationProperties.SetName(box, $"{what} step {number}: {step?.Label}");
                 AutomationProperties.SetHelpText(box, suggestion.Rule + ". " + suggestion.Reason);
                 box.Checked += (_, _) => Update(); box.Unchecked += (_, _) => Update();
@@ -573,9 +619,11 @@ public sealed class CleanupWindow : Window
                 _rows.Add((box, suggestion));
                 list.Items.Add(new ListBoxItem { Content = row, Tag = step });
             }
+            }
             list.SelectionChanged += (_, _) => { if ((list.SelectedItem as ListBoxItem)?.Tag is WorkflowStep step) highlight(step); };
             root.Children.Add(list);
         }
+        if (suggestions.Count == 0) root.Children.Add(new Border { Height = 1 });
         Content = root;
         Update();
         Loaded += (_, _) => { if (suggestions.Count > 0) _apply.Focus(); else cancel.Focus(); };

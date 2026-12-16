@@ -223,7 +223,7 @@ public static class ServerPreflight
         EngineManifest? manifest = null;
         try { var path = Path.Combine(engines, "manifest.json"); manifest = File.Exists(path) ? System.Text.Json.JsonSerializer.Deserialize<EngineManifest>(File.ReadAllText(path)) : null; }
         catch (Exception ex) { add("FAIL", "Runtime", "engines manifest unreadable (enforcement then counts as required): " + ex.Message); }
-        if (manifest == null) { add("WARN", "Runtime", "no engines manifest yet: open AutoWeaver and let Browser & engine updates verify the private browser and WebView2"); return; }
+        if (manifest == null) { add("WARN", "Runtime", "no engines manifest yet: open AutoWeaver and choose Install in Preferences › System › Browser & engine updates"); return; }
         foreach (var component in new[] { EngineStore.Patchright, EngineStore.Browser, EngineStore.WebView2 })
         {
             var state = manifest.Component(component);
@@ -232,7 +232,7 @@ public static class ServerPreflight
             add(active == null ? (component == EngineStore.Patchright ? "INFO" : "FAIL") : exists ? "PASS" : "FAIL", "Runtime",
                 $"{component}: {(active == null ? "none verified" : $"{active.Version} · {active.Path}{(exists ? "" : " (MISSING)")}")}{(state.Previous != null ? $"; previous {state.Previous.Version}" : "")}");
         }
-        add("INFO", "Runtime", $"background browser choice: {manifest.BackgroundBrowser}; studio runtime: {manifest.StudioRuntime}; automatic updates: {manifest.AutoUpdate}; enforcement setting: {manifest.FirewallEnforcement}");
+        add("INFO", "Runtime", $"background browser choice: {manifest.BackgroundBrowser}; studio runtime: {manifest.StudioRuntime}; automatic updates: {manifest.TestNewerVersions}; enforcement setting: {manifest.FirewallEnforcement}");
         if (manifest.BackgroundBrowser != "private") add("FAIL", "Runtime", "the installed Edge is chosen for background runs: it can't be isolated, and it is refused under enforcement");
         var programs = FirewallEnforcement.ProtectedPrograms(engines, app);
         using (FirewallEnforcement.RuleSnapshot())

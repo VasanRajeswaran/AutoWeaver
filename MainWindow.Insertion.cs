@@ -1,4 +1,4 @@
-using System.Windows;
+﻿using System.Windows;
 using AutoWeaver.Models;
 using AutoWeaver.Services;
 
@@ -17,7 +17,7 @@ public partial class MainWindow
     private bool LiveEditing => _ready && _running && (!_engine.IsRecording || _engine.IsInserting);
     /// <summary>Paused between or during steps (Review in a debug session).</summary>
     private bool PausedEditing => LiveEditing && (_engine.CanInsertRecording || _engine.IsPaused);
-    private bool StepsEditable => Editable || LiveEditing;
+    private bool StepsEditable => !_closing;
 
     /// <summary>Resume: brings the run's copy up to date (the LostFocus fields are committed first).</summary>
     private void SyncPausedEdits()
@@ -41,6 +41,7 @@ public partial class MainWindow
         // Groups (a condition may name a group made while paused) and the workflow's run settings (0.20.1).
         _editingRun.Groups = _workflow.Groups.ToList();
         _editingRun.NaturalScrolling = _workflow.NaturalScrolling;
+        _editingRun.ConsolePolicy = _workflow.ConsolePolicy;
     }
 
     private void OnRecordedStep(WorkflowStep step)
@@ -63,6 +64,12 @@ public partial class MainWindow
             }
             else _workflow.Steps.Add(step);
         }
+        if (step.NestId.Length > 0 && !_workflow.Nests.Any(n => n.Id == step.NestId))
+        {
+            var nest = new StepNest { Id = step.NestId, Name = $"Nest {_workflow.Nests.Count + 1}", Collapsed = false };
+            _workflow.Nests.Add(nest); ObserveNest(nest);
+        }
+        RefreshNests();
         StepsList.SelectedItem = step;
         StepsList.ScrollIntoView(step);
         _dirty = true;

@@ -1,5 +1,7 @@
-﻿using System.IO;
+using System.IO;
 using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using AutoWeaver.Models;
@@ -12,6 +14,40 @@ public static class UiLayoutChecks
     public static readonly double[] Scales = [1.0, 1.25, 1.5, 1.75, 2.0];
     private static List<string>? _dpiReport;
     private static readonly List<string> _a11yReport = [];
+    private static readonly List<string> ButtonReport = [];
+
+    // Check the actual rendered content, including commands built in C# and
+    // template-generated labels. Nested buttons own their own foreground.
+    internal static int CheckButtonColors(DependencyObject root, List<string> errors)
+    {
+        int compared = 0;
+        static IEnumerable<FrameworkElement> Children(DependencyObject parent)
+        {
+            for (int i = 0; i < VisualTreeHelper.GetChildrenCount(parent); i++)
+            {
+                if (VisualTreeHelper.GetChild(parent, i) is not FrameworkElement child || !child.IsVisible) continue;
+                yield return child;
+                if (child is ButtonBase) continue;
+                foreach (var nested in Children(child)) yield return nested;
+            }
+        }
+        foreach (var button in Children(root).OfType<ButtonBase>())
+        {
+            if (button is CheckBox or RadioButton or RepeatButton) continue;
+            var controls = Children(button).ToArray();
+            var icons = controls.OfType<FluentIcon>().Select(icon => icon.Foreground)
+                .Concat(controls.OfType<System.Windows.Shapes.Path>().Select(path => path.Fill)).ToArray();
+            if (icons.Length == 0) continue;
+            foreach (var caption in controls.OfType<TextBlock>().Where(t => !string.IsNullOrWhiteSpace(t.Text)))
+            {
+                compared++;
+                if (icons.Any(brush => !Equals(brush, caption.Foreground) &&
+                    !(brush is SolidColorBrush a && caption.Foreground is SolidColorBrush b && a.Color == b.Color && a.Opacity == b.Opacity)))
+                    errors.Add($"FAIL button icon and label differ on {button.Name} ({caption.Text})");
+            }
+        }
+        return compared;
+    }
 
     public static async Task RunAsync(string directory, bool dpi = false)
     {
@@ -19,6 +55,7 @@ public static class UiLayoutChecks
         // Windows here are rendered off-screen and deliberately tall to capture all content: no fitting to the real screen.
         WindowChrome.FitToScreen = false;
         _dpiReport = dpi ? [] : null;
+        ButtonReport.Clear();
         if (dpi) Directory.CreateDirectory(Path.Combine(directory, "dpi"));
         try { await RunCoreAsync(directory); }
         finally
@@ -31,12 +68,41 @@ public static class UiLayoutChecks
                 var unnamed = _a11yReport.Count(l => l.StartsWith("FAIL", StringComparison.Ordinal));
                 _a11yReport.Add($"{_a11yReport.Count - unnamed} windows passed · {unnamed} with unnamed controls (Narrator would read only the control type)");
                 File.WriteAllLines(Path.Combine(AppContext.BaseDirectory, "ui-a11y-check.txt"), _a11yReport);
+                File.WriteAllLines(Path.Combine(AppContext.BaseDirectory, "button-colors.txt"), ButtonReport);
             }
         }
     }
 
     private static async Task RunCoreAsync(string directory)
     {
+        var logoAnchorWindow = new MainWindow { RunSelfTestOnLoad = true, UiPreviewMode = true, LazyBrowserForChecks = true };
+        await Capture(logoAnchorWindow, "logo-stationary-starting.png", 2200, w =>
+        {
+            var logo = (System.Windows.Controls.Image)w.FindName("PlaceholderLogo");
+            var title = (System.Windows.Controls.TextBlock)w.FindName("PlaceholderTitle");
+            var detail = (System.Windows.Controls.TextBlock)w.FindName("PlaceholderDetail");
+            var before = logo.TranslatePoint(new Point(), w);
+            title.Text = "Starting the browser"; detail.Text = "Your page opens in a moment."; detail.Visibility = Visibility.Visible;
+            w.UpdateLayout();
+            var after = logo.TranslatePoint(new Point(), w);
+            if ((after - before).Length > 0.01) throw new InvalidOperationException("Startup text moved the logo.");
+            File.WriteAllText(Path.Combine(directory, "logo-anchor-check.txt"), $"PASS: logo stays at {after.X}, {after.Y} when startup text appears.");
+        });
+        var managerFlow=new Workflow { Name="Manager preview", Steps=new(){new(){Kind="wait",Value="1",Label="Wait for local fixture"}} };
+        new WorkflowStore(Path.Combine(directory,"manager-library")).SaveAs(managerFlow,Path.Combine(directory,"Manager preview.awflow"));
+        managerFlow.Steps[0].Value="2";new WorkflowStore(Path.Combine(directory,"manager-library")).Save(managerFlow);
+        await Capture(new WorkflowManagerWindow(managerFlow,_=>{}),"workflow-manager.png");
+        var recipeCatalog = WorkflowDatabase.InitializeRecipes(managerFlow.FilePath!);
+        WorkflowDatabase.AddRecipe(managerFlow.FilePath!, recipeCatalog.Revision, "Seasonal test journey", Recipes.RecipeRecording.Capture(managerFlow));
+        await Capture(new WorkflowManagerWindow(managerFlow, _ => { }), "workflow-recipes.png", 100, w =>
+        {
+            ((System.Windows.Controls.DockPanel)w.Content).Children.OfType<System.Windows.Controls.TabControl>().Single().SelectedIndex = 1;
+        });
+        await Capture(new NormalizeDelayWindow(42), "normalize-delays.png");
+        await Capture(new WorkflowPasswordWindow(true),"workflow-encryption.png");
+        await Capture(new WorkflowPasswordWindow(),"workflow-unlock.png");
+        await Capture(new DeleteWorkflowsWindow("Example workflow", @"C:\Workflows\Example.awflow", 3), "delete-workflows.png");
+        await Capture(new AutoWeaver.BrowserInstallWindow(), "browser-install.png");
         var workflow = new Workflow { Name = "Example background workflow", ExecutionMode = "background", Steps = new() { new() { Kind = "fill", Label = "Fill customer name", Selector = "#name", Value = "Ada", Outcome = new() { Kind = "value", Expected = "{{input}}" } } } };
         var queue = Path.Combine(directory, Guid.NewGuid().ToString("N"));
         new BackgroundJobStore(queue).Enqueue(new() { Workflow = workflow });
@@ -61,6 +127,16 @@ public static class UiLayoutChecks
         }
         // The unified Settings window: navigation, hosted pages, the agents' sections and the footer.
         SettingsCommand[] packageCommands = [new("Export settings package", "", _ => { }), new("Import settings package", "", _ => { })];
+        foreach (var at in new[] { 350, 750, 1150, 2600 })
+        {
+            var logo = new System.Windows.Controls.Image { Width = 128, Height = 128, Source = new System.Windows.Media.Imaging.BitmapImage(new Uri(Path.Combine(AppContext.BaseDirectory, "Assets", "AutoWeaver.png"))) };
+            var logoWindow = new Window { Width = 220, Height = 220, Content = new System.Windows.Controls.Border { Padding = new Thickness(30), Child = logo } };
+            logoWindow.SetResourceReference(FrameworkElement.StyleProperty, typeof(Window));
+            logoWindow.Loaded += (_, _) => _ = LogoAnimation.EraseAsync(logo);
+            await Capture(logoWindow, $"logo-erase-{at}.png", at);
+        }
+        // The unified Settings window: navigation, hosted pages, the agents' sections and the footer.
+
         foreach (var page in new[] { "connections", "ai-agents", "jobs", "kill-switch", "updates" })
             await Capture(new SettingsWindow(MainWindow.SettingsCatalog(null), packageCommands, page), $"settings-{page}.png", 400);
         // Browser & engine updates with a rejected browser release (sample manifest in the TEST engines folder only).
@@ -235,7 +311,7 @@ public static class UiLayoutChecks
             new() { Kind = "move", Label = "Hover Account", Selector = "#account", Url = "https://shop.example/" },
             new() { Kind = "fill", Label = "Fill Name", Selector = "#name", Value = "Ada", Url = "https://shop.example/" }
         } };
-        await Capture(new AutoWeaver.CleanupWindow(cleanupFlow, WorkflowCleanup.Analyze(cleanupFlow), _ => { }), "cleanup-steps.png", 300);
+        await Capture(new AutoWeaver.CleanupWindow(cleanupFlow, WorkflowCleanup.Review(cleanupFlow), _ => { }), "cleanup-steps.png", 300);
         await Capture(new AutoWeaver.CleanupWindow(new Workflow(), [], _ => { }), "cleanup-steps-none.png", 200);
         await Capture(new AutoWeaver.WeaverExportWindow(3), "weaver-export.png", 200);
         await Capture(new AutoWeaver.WeaverPasswordWindow("This .weaver file is protected. Enter its password to import the schedules."), "weaver-password.png", 200);
@@ -298,11 +374,16 @@ public static class UiLayoutChecks
             var root = (FrameworkElement)window.Content;
             var client = new Rect(0, 0, root.ActualWidth + root.Margin.Left + root.Margin.Right, root.ActualHeight + root.Margin.Top + root.Margin.Bottom);
             var clipped = new List<string>();
+            var colorErrors = new List<string>();
+            var comparisons = CheckButtonColors(root, colorErrors);
+            ButtonReport.Add($"{name} @{scale:P0} {comparisons} comparisons, {colorErrors.Count} mismatches");
             if (root is not System.Windows.Controls.ScrollViewer) Walk(root, window, client, clipped);   // a scrolling root reaches everything
             var label = $"{Path.GetFileNameWithoutExtension(name)} @{scale:P0} ({client.Width:0}x{client.Height:0} of {work.Width:0}x{work.Height:0})";
             var tooBig = window.ActualWidth > work.Width + 1 || window.ActualHeight > work.Height + 1;
-            _dpiReport!.Add(clipped.Count == 0 && !tooBig ? "PASS · " + label
-                : "FAIL · " + label + (tooBig ? $" · window {window.ActualWidth:0}x{window.ActualHeight:0} exceeds the work area" : "") + (clipped.Count > 0 ? " · unreachable: " + string.Join("; ", clipped.Take(6)) : ""));
+            _dpiReport!.Add(clipped.Count == 0 && !tooBig && colorErrors.Count == 0 ? "PASS · " + label
+                : "FAIL · " + label + (tooBig ? $" · window {window.ActualWidth:0}x{window.ActualHeight:0} exceeds the work area" : "")
+                + (clipped.Count > 0 ? " · unreachable: " + string.Join("; ", clipped.Take(6)) : "")
+                + (colorErrors.Count > 0 ? " · " + string.Join("; ", colorErrors.Take(6)) : ""));
             if (scale is 1.5 or 2.0)
             {
                 var bitmap = new RenderTargetBitmap((int)Math.Ceiling(client.Width * scale), (int)Math.Ceiling(client.Height * scale), 96 * scale, 96 * scale, PixelFormats.Pbgra32);

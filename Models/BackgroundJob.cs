@@ -30,6 +30,10 @@ public sealed class BackgroundJob
     public string? Note { get; set; }
     [JsonIgnore] public string StepDisplay => StepIndex < 0 ? "—" : $"{StepIndex + 1}/{StepTotal}";
     public bool CancelRequested { get; set; }
+    // Set only when worker startup finds an unpaused run interrupted without a Stop request.
+    public bool RestartEligible { get; set; }
+    // A continuation follows its original schedule, without claiming another slot.
+    public string? RestartOfJobId { get; set; }
     /// <summary>Pause asked for (0.20.5), persisted like CancelRequested and read by the worker every half second; cleared by Resume.</summary>
     public bool PauseRequested { get; set; }
     /// <summary>When the run actually paused at a step boundary (null while it runs).</summary>
@@ -52,6 +56,7 @@ public sealed class BackgroundJob
 public sealed class BackgroundWorkerStatus
 {
     public int ProcessId { get; set; }
+    public DateTimeOffset? ProcessStartedAt { get; set; }
     public DateTimeOffset? StartedAt { get; set; }
     public DateTimeOffset? HeartbeatAt { get; set; }
     public bool StopRequested { get; set; }
@@ -64,6 +69,8 @@ public sealed class BackgroundWorkerStatus
 /// <summary>Decrypted only inside the worker; never written as plaintext by the queue.</summary>
 public sealed class BackgroundExecutionRequest
 {
+    public string? CredentialScope { get; set; }
+    public string? RestartDigest { get; set; }
     public Workflow Workflow { get; set; } = new();
     public ReplayOptions Options { get; set; } = new();
     public string UserAgent { get; set; } = "";

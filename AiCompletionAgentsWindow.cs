@@ -240,8 +240,8 @@ public sealed class AiCompletionAgentsWindow : HostableWindow
         hero.Children.Add(new TextBlock { Text = "Agents complete work your recorded workflows cannot: an AI Agent step writes text, returns JSON, classifies, decides, analyses a page or creates an image; AI Recovery Mode helps a scheduled run past a website change. Nothing is sent unless a step or a schedule asks for it, and always through the run's VPN or proxy.", Foreground = UiTheme.Muted, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 4, 0, 10) });
         var main = _settings.Find("");
         hero.Children.Add(Row(
-            Btn(_settings.Agents.Count == 0 ? "Set up your first agent" : "Add an agent", () => AddAgent(null), "Primary"),
-            Btn("How AI Recovery works", () => Go("Recovery"))));
+            Btn(_settings.Agents.Count == 0 ? "Set up your first agent" : "Add An Agent", () => AddAgent(null), "Primary"),
+            Btn("How AI Recovery Works", () => Go("Recovery"))));
         _body.Children.Add(Glass(hero, hero: true));
 
         var stats = new UniformGrid4();
@@ -261,11 +261,11 @@ public sealed class AiCompletionAgentsWindow : HostableWindow
             card.Children.Add(Heading(main.Name, 16));
             card.Children.Add(Hint($"{ProviderLabel(main.Provider)} · {main.EffectiveModel} · last tested {Ago(main.LastTestedAt)}"));
             card.Children.Add(CapabilityChips(main));
-            card.Children.Add(Row(Btn("Test connection", () => Test(main), "Small"), Btn("Edit", () => EditAgent(main), "Small")));
+            card.Children.Add(Row(Btn("Test Connection", () => Test(main), "Small"), Btn("Edit", () => EditAgent(main), "Small")));
             _body.Children.Add(Glass(card));
         }
         var notes = new StackPanel();
-        notes.Children.Add(Heading("Safety and privacy", 15));
+        notes.Children.Add(Heading("Safety And Privacy", 15));
         foreach (var line in new[]
         {
             "Keys are encrypted for this Windows account and shown masked; they never appear in logs, workflows or exports.",
@@ -312,9 +312,9 @@ public sealed class AiCompletionAgentsWindow : HostableWindow
         _body.Children.Add(Hint("An agent is a provider connection, a model and your standing instructions. Workflow steps and schedules choose an agent; the default agent is used when they do not."));
         _body.Children.Add(RouteRow());
         var add = new StackPanel();
-        add.Children.Add(Heading("Add an agent", 15));
+        add.Children.Add(Heading("Add An Agent", 15));
         var choices = new WrapPanel();
-        var chatgpt = Btn("Continue with ChatGPT", () => ConnectChatGpt(null), "", "Sign in with your ChatGPT account in your browser; requests then use your ChatGPT plan.");
+        var chatgpt = Btn("Continue With ChatGPT", () => ConnectChatGpt(null), "", "Sign in with your ChatGPT account in your browser; requests then use your ChatGPT plan.");
         chatgpt.Margin = new Thickness(0, 0, 8, 6);
         choices.Children.Add(chatgpt);
         foreach (var t in Templates) { var b = Btn(t.Name, () => AddAgent(t), t.Provider == "openai" ? "Primary" : "", t.Help); b.Margin = new Thickness(0, 0, 8, 6); choices.Children.Add(b); }
@@ -340,16 +340,16 @@ public sealed class AiCompletionAgentsWindow : HostableWindow
                 foreach (var c in agent.LastChecks) checks.Children.Add(new TextBlock { Text = (c.Outcome.StartsWith("passed") ? "✓  " : c.Outcome.StartsWith("failed") ? "✗  " : "–  ") + c.Name + ": " + c.Outcome, Foreground = OutcomeBrush(c.Outcome), FontSize = 12, TextWrapping = TextWrapping.Wrap });
                 card.Children.Add(checks);
             }
-            var buttons = Row(Btn("Test connection", () => Test(agent), "Primary"), Btn("Edit", () => EditAgent(agent)));
-            buttons.Children.Add(Btn("Model qualification", () => { ModelQualificationWindow.Open(DialogOwner, agent, _studioRoute); Fill(); }, "", "Whether this model may submit, buy and upload in Agent mode, why, and the evaluation that qualifies it"));
+            var buttons = Row(Btn("Test Connection", () => Test(agent), "Primary"), Btn("Edit", () => EditAgent(agent)));
+            buttons.Children.Add(Btn("Model Qualification", () => { ModelQualificationWindow.Open(DialogOwner, agent, _studioRoute); Fill(); }, "", "Whether this model may submit, buy and upload in Agent mode, why, and the evaluation that qualifies it"));
             if (agent.Provider == "chatgpt-account")
             {
                 buttons.Children.Add(Btn(ChatGptSignIn.SignedIn(agent) ? "Sign in again" : "Sign in", () => ConnectChatGpt(agent)));
-                if (ChatGptSignIn.SignedIn(agent)) buttons.Children.Add(Btn("Sign out", () => SignOutChatGpt(agent), "Subtle"));
+                if (ChatGptSignIn.SignedIn(agent)) buttons.Children.Add(Btn("Sign Out", () => SignOutChatGpt(agent), "Subtle"));
                 buttons.Children.Add(Btn("ChatGPT usage ↗", () => OpenBrowser(ChatGptSignIn.UsageSettings), "Subtle", "Your plan's usage and per-app limits at chatgpt.com"));
             }
-            if (!isDefault && agent.Enabled) buttons.Children.Add(Btn("Make default", () => { _settings.DefaultAgentId = agent.Id; Save($"'{agent.Name}' is now the default agent."); Fill(); }));
-            buttons.Children.Add(Btn(agent.Enabled ? "Turn off" : "Turn on", () => { agent.Enabled = !agent.Enabled; if (!agent.Enabled && isDefault) _settings.DefaultAgentId = ""; Save(); Fill(); }, "Subtle"));
+            if (!isDefault && agent.Enabled) buttons.Children.Add(Btn("Make Default", () => { _settings.DefaultAgentId = agent.Id; Save($"'{agent.Name}' is now the default agent."); Fill(); }));
+            buttons.Children.Add(Btn(agent.Enabled ? "Turn Off" : "Turn on", () => { agent.Enabled = !agent.Enabled; if (!agent.Enabled && isDefault) _settings.DefaultAgentId = ""; Save(); Fill(); }, "Subtle"));
             buttons.Children.Add(Btn("Duplicate", () =>
             {
                 var copy = JsonSerializer.Deserialize<AiAgent>(JsonSerializer.Serialize(agent))!;
@@ -493,7 +493,7 @@ public sealed class AiCompletionAgentsWindow : HostableWindow
             mode.SelectedIndex = agent.ModelChoice == "specific" ? 1 : 0;
             mode.SelectionChanged += (_, _) => { agent.ModelChoice = (string)((ComboBoxItem)mode.SelectedItem).Tag; Save("Saved."); };
             card.Children.Add(mode);
-            var buttons = Row(Btn("Read the model list", () => RefreshCatalog(agent), "Small"));
+            var buttons = Row(Btn("Read The Model List", () => RefreshCatalog(agent), "Small"));
             if (agent.ModelChoice != "specific") buttons.Children.Add(Btn("Check for a newer model now", () => CheckLatest(agent), "Small", "Reads the list and, if a newer model exists, runs the connection test on it before switching."));
             card.Children.Add(buttons);
             if (agent.Catalog.Count > 0)
@@ -553,7 +553,7 @@ public sealed class AiCompletionAgentsWindow : HostableWindow
         _body.Children.Add(Heading("AI Recovery Mode"));
         _body.Children.Add(Hint("Switched on per schedule (Run › Schedules… › AI Recovery Mode). Only scheduled runs use it; manual, Background and Studio runs fail exactly as before."));
         var how = new StackPanel();
-        how.Children.Add(Heading("What happens when a scheduled run gets stuck", 15));
+        how.Children.Add(Heading("What Happens When A Scheduled Run Gets Stuck", 15));
         foreach (var (n, text) in new[]
         {
             ("1", "AutoWeaver's own repairs run first (saved alternatives, nearby labels). AI is asked only when they cannot find the control."),
@@ -678,7 +678,7 @@ public sealed class AiCompletionAgentsWindow : HostableWindow
         }
         var incidents = ReadIncidents(DataForTests ?? new BackgroundJobStore().RootDirectory);
         var card = new StackPanel();
-        card.Children.Add(Heading("AI Recovery incidents", 15));
+        card.Children.Add(Heading("AI Recovery Incidents", 15));
         if (incidents.Count == 0) card.Children.Add(Hint("None yet."));
         foreach (var i in incidents.Take(60))
         {
@@ -696,7 +696,7 @@ public sealed class AiCompletionAgentsWindow : HostableWindow
         _body.Children.Add(Glass(card));
         var failures = AiUsageLedger.Read(2000).Where(u => !u.Succeeded).Take(40).ToList();
         var fail = new StackPanel();
-        fail.Children.Add(Heading("Failed AI requests", 15));
+        fail.Children.Add(Heading("Failed AI Requests", 15));
         if (failures.Count == 0) fail.Children.Add(Hint("None."));
         foreach (var f in failures)
             fail.Children.Add(new TextBlock { Text = $"{f.At.ToLocalTime():d MMM HH:mm}  {f.Workflow} · {f.Kind} · {f.Agent} ({f.Model}): {f.Error}", TextWrapping = TextWrapping.Wrap, Foreground = Warn, Margin = new Thickness(0, 2, 0, 2) });
@@ -719,14 +719,14 @@ public sealed class AiCompletionAgentsWindow : HostableWindow
         stats.Add("Failed", usage.Count(u => !u.Succeeded && u.At > DateTimeOffset.UtcNow.AddDays(-30)).ToString(), "last 30 days");
         _body.Children.Add(stats.Panel);
         var table = new StackPanel();
-        table.Children.Add(Heading("By agent and model (30 days)", 15));
+        table.Children.Add(Heading("By Agent And Model (30 Days)", 15));
         var groups = usage.Where(u => u.At > DateTimeOffset.UtcNow.AddDays(-30)).GroupBy(u => (u.Agent, u.Model)).OrderByDescending(g => g.Count()).ToList();
         if (groups.Count == 0) table.Children.Add(Hint("No AI requests yet."));
         foreach (var g in groups)
             table.Children.Add(new TextBlock { Text = $"{g.Key.Agent} · {g.Key.Model}:  {g.Count():N0} requests ({g.Count(u => u.Kind == "recovery")} recovery, {g.Count(u => u.Kind.StartsWith("step"))} steps) · {g.Sum(u => (long)u.InputTokens):N0} in / {g.Sum(u => (long)u.OutputTokens):N0} out tokens · {g.Count(u => !u.Succeeded)} failed", TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 2, 0, 2) });
         _body.Children.Add(Glass(table));
         var byWorkflow = new StackPanel();
-        byWorkflow.Children.Add(Heading("By workflow (30 days)", 15));
+        byWorkflow.Children.Add(Heading("By Workflow (30 Days)", 15));
         foreach (var g in usage.Where(u => u.At > DateTimeOffset.UtcNow.AddDays(-30)).GroupBy(u => u.Workflow).OrderByDescending(g => g.Count()).Take(30))
             byWorkflow.Children.Add(new TextBlock { Text = $"{g.Key}:  {g.Count():N0} requests · {g.Sum(u => (long)u.OutputTokens):N0} output tokens", Margin = new Thickness(0, 2, 0, 2) });
         _body.Children.Add(Glass(byWorkflow));
@@ -756,7 +756,7 @@ public sealed class AiCompletionAgentsWindow : HostableWindow
         }, "Danger")));
         _body.Children.Add(Glass(data));
         var about = new StackPanel();
-        about.Children.Add(Heading("Sign in with ChatGPT", 15));
+        about.Children.Add(Heading("Sign In With ChatGPT", 15));
         about.Children.Add(Hint(AiProviders.ChatGptAccountUnavailable + " AutoWeaver never uses ChatGPT website sessions, cookies or another app's sign-in. Sign-in tokens are encrypted for this Windows account; Sign out withdraws them at OpenAI."));
         about.Children.Add(Row(Btn("OpenAI interest form ↗", () => OpenBrowser(ChatGptSignIn.InterestForm), "Small"), Btn("ChatGPT usage ↗", () => OpenBrowser(ChatGptSignIn.UsageSettings), "Small")));
         _body.Children.Add(Glass(about));
@@ -786,12 +786,12 @@ public sealed class AiAgentEditorWindow : Window
     public AiAgentEditorWindow(AiAgent original, bool isNew, IReadOnlyList<string> otherNames, Func<AiAgent, CancellationToken, Task<List<AiModelInfo>>> catalog)
     {
         SetResourceReference(StyleProperty, typeof(Window));
-        Title = isNew ? "Add an AI Completion Agent" : "Edit " + original.Name; Width = 660; Height = 820; MinHeight = 480; WindowStartupLocation = WindowStartupLocation.CenterOwner;
+        Title = isNew ? "Add An AI Completion Agent" : "Edit " + original.Name; Width = 660; Height = 820; MinHeight = 480; WindowStartupLocation = WindowStartupLocation.CenterOwner;
         _agent = JsonSerializer.Deserialize<AiAgent>(JsonSerializer.Serialize(original))!;
         _catalog = catalog;
         var a = _agent;
         var panel = new StackPanel { Margin = new Thickness(24, 20, 24, 20) };
-        panel.Children.Add(AiCompletionAgentsWindow.Heading(isNew ? "Add an agent" : "Edit agent"));
+        panel.Children.Add(AiCompletionAgentsWindow.Heading(isNew ? "Add An Agent" : "Edit Agent"));
         TextBox Text(string label, string value, string hint = "")
         {
             panel.Children.Add(new TextBlock { Text = label, Margin = new Thickness(0, 12, 0, 4), FontWeight = FontWeights.SemiBold });
@@ -854,7 +854,7 @@ public sealed class AiAgentEditorWindow : Window
         choice.SelectedIndex = a.ModelChoice == "specific" ? 1 : 0;
         panel.Children.Add(choice);
         var modelRow = new DockPanel { Margin = new Thickness(0, 6, 0, 0) };
-        var load = new Button { Content = "Read models", Margin = new Thickness(8, 0, 0, 0) };
+        var load = new Button { Content = "Read Models", Margin = new Thickness(8, 0, 0, 0) };
         DockPanel.SetDock(load, Dock.Right); modelRow.Children.Add(load);
         var model = new ComboBox { IsEditable = true };
         System.Windows.Automation.AutomationProperties.SetName(model, "Model");
@@ -949,7 +949,7 @@ public sealed class AiAgentEditorWindow : Window
 
         var buttons = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(24, 10, 24, 16) };
         buttons.Children.Add(new Button { Content = "Cancel", IsCancel = true, Margin = new Thickness(0, 0, 8, 0) });
-        var save = new Button { Content = isNew ? "Save and test" : "Save", IsDefault = true }; save.SetResourceReference(StyleProperty, "Primary");
+        var save = new Button { Content = isNew ? "Save And Test" : "Save", IsDefault = true }; save.SetResourceReference(StyleProperty, "Primary");
         save.Click += (_, _) =>
         {
             try

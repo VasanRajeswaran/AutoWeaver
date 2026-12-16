@@ -25,6 +25,7 @@ public partial class MainWindow
     {
         _engine.RepairChanged += OnRepairChanged;
         _engine.RepairCompleted += OnRepairCompleted;
+        _engine.SideRecipeRecorded += OnSideRecipeRecorded;
     }
 
     private string StepName(WorkflowStep step)
@@ -55,6 +56,7 @@ public partial class MainWindow
     private void OnRepairChanged(RepairStatus status)
     {
         if (_closing) return;
+        RepairSideRecipeButton.Visibility = status.Phase == RepairPhase.AwaitingAcknowledgement && _workflow.FilePath != null ? Visibility.Visible : Visibility.Collapsed;
         var previous = _repairStatus.Phase;
         _repairStatus = status;
         switch (status.Phase)
@@ -65,7 +67,7 @@ public partial class MainWindow
             case RepairPhase.AwaitingAcknowledgement:
                 ShowRepairBar(RepairBarMode.Run, RepairPlanner.WebsiteChangedMessage,
                     $"The run is paused at {StepName(status.Step!)}: {status.Reason} Fix it now turns recording on so you can click what the website needs. You can also edit the steps and try again.",
-                    "Fix it now", "Try again", stop: true);
+                    "Fix It Now", "Try Again", stop: true);
                 if (previous != RepairPhase.AwaitingAcknowledgement)
                 {
                     StepsList.SelectedItem = status.Step; StepsList.ScrollIntoView(status.Step);
@@ -76,15 +78,20 @@ public partial class MainWindow
                 }
                 break;
             case RepairPhase.Recording:
+                if (_engine.RecordingSideRecipe)
+                {
+                    ShowRepairBar(RepairBarMode.Run, "Recording A Side Recipe", "Record the missing actions. Stop recording verifies an original continuation, saves this repair separately and resumes the original recipe.", "Stop Recording Side Recipe", null, stop: true);
+                    break;
+                }
                 var watching = $"Click what the website needs now. The run continues by itself when it finds {StepName(status.Step!)} or one of the steps after it.";
                 if (status.AlreadyOnPage != null) watching += $" {char.ToUpperInvariant(StepName(status.AlreadyOnPage)[0])}{StepName(status.AlreadyOnPage)[1..]} is already on this page: choose Resume now if nothing else is needed.";
-                ShowRepairBar(RepairBarMode.Run, "Recording your fix", watching, "Resume now", null, stop: true);
+                ShowRepairBar(RepairBarMode.Run, "Recording Your Fix", watching, "Resume Now", null, stop: true);
                 if (previous != RepairPhase.Recording && previous != RepairPhase.Countdown) BrowserHint.Text = "Recording your fix. The run continues when an upcoming step appears on the page.";
                 break;
             case RepairPhase.Countdown:
                 ShowRepairBar(RepairBarMode.Run, $"Found {StepName(status.Found!)}. Continuing in {status.SecondsLeft} s",
                     "Your recorded actions are kept in front of it. Keep recording if the page still needs something first.",
-                    "Keep recording", "Resume now", stop: true);
+                    "Keep Recording", "Resume Now", stop: true);
                 break;
         }
         // Buttons depend on the phase, not on each countdown tick.
@@ -106,6 +113,25 @@ public partial class MainWindow
         catch (Exception ex) { Log("The repair is kept in this window but could not be saved: " + ex.Message + " Use Save after the run."); }
     }
 
+    private async void RepairSideRecipe_Click(object sender, RoutedEventArgs e) => await Guard(async () =>
+    {
+        if (_workflow.FilePath is not { } source || !System.IO.Path.GetExtension(source).Equals(".awflow", StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException("Save this workflow as an .awflow file before recording a side recipe.");
+        if (PrepareRepairResume()) await _engine.AcknowledgeSideRecipeAsync();
+    });
+    private void OnSideRecipeRecorded(Services.Recipes.RecipeRecording recording)
+    {
+        var path = _workflow.FilePath ?? throw new InvalidOperationException("Save the workflow before recording a side recipe.");
+        var catalog = WorkflowDatabase.InitializeRecipes(path);
+        var prior = catalog.Recipes.Select(r => r.Id).ToHashSet();
+        catalog = WorkflowDatabase.AddRecipe(path, catalog.Revision, "Side recipe " + DateTime.Now.ToString("yyyy-MM-dd HH-mm-ss"), recording);
+        if (!catalog.MatchingEnabled) catalog = WorkflowDatabase.SetRecipeMatching(path, catalog.Revision, true);
+        var added = catalog.Recipes.Single(r => !prior.Contains(r.Id));
+        _engine.IncludeRecordedSide(new() { RecipeId = added.Id, RevisionId = added.CurrentRevision, Name = added.Name, Number = added.Version, Latest = true, Recording = recording });
+        if (_workflow.RecipeEdit is { } lease) _workflow.RecipeEdit = lease with { CatalogRevision = catalog.Revision };
+        _repairsThisRun++;
+        Log("Side recipe stored inside the workflow. Automatic recipe matching is enabled for future runs; the original recording is unchanged.");
+    }
     private async void RepairPrimary_Click(object sender, RoutedEventArgs e) => await Guard(async () =>
     {
         switch (_repairBar)
@@ -143,7 +169,7 @@ public partial class MainWindow
         _repairSchedule = flagged;
         ShowRepairBar(RepairBarMode.Flagged, RepairPlanner.WebsiteChangedMessage,
             $"'{flagged.WorkflowName}' stopped during a scheduled run and its schedule is paused. Repair now replays it here from step 1, so earlier steps (including anything they submit) run again, then pauses at the broken step with recording on.",
-            "Repair now", "Dismiss", stop: false);
+            "Repair Now", "Dismiss", stop: false);
         Log($"{RepairPlanner.WebsiteChangedMessage} Scheduled workflow '{flagged.WorkflowName}': {flagged.PauseReason}");
         RequestAttention();
     }
@@ -170,7 +196,7 @@ public partial class MainWindow
     private void OfferSchedule(WorkflowSchedule schedule, string title, string detail)
     {
         _repairSchedule = schedule;
-        ShowRepairBar(RepairBarMode.Repaired, title, detail + " Open the schedule to turn it back on.", "Open schedule", "Dismiss", stop: false);
+        ShowRepairBar(RepairBarMode.Repaired, title, detail + " Open the schedule to turn it back on.", "Open Schedule", "Dismiss", stop: false);
     }
 
     /// <summary>After a run that included a repair: give the server worker the repaired steps, and offer to resume a paused schedule.</summary>

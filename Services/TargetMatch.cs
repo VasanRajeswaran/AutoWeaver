@@ -42,7 +42,21 @@ public static class TargetMatch
 
     /// <summary>Background, without the accessibility library: (hints JSON) → { status: unique|ambiguous|none, selector, score, second, candidates, reasons }.</summary>
     public static readonly string MatchCall = "s => (" + Engine + ")().match(JSON.parse(s))";
-    public static string InstalledAvailable => InstalledMatch.Replace(".match(JSON.parse(s))", ".available(JSON.parse(s))", StringComparison.Ordinal);
+    private static readonly Lazy<string> InstalledAvailableCall = new(() => InstalledMatch.Replace(".match(JSON.parse(s))", ".available(JSON.parse(s))", StringComparison.Ordinal));
+    public static string InstalledAvailable => InstalledAvailableCall.Value;
+    private static readonly Lazy<string> InstalledBatchCall = new(() =>
+    {
+        string accessibility;
+        try { accessibility = File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "Assets", "Vendor", "accessibility.js")); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { accessibility = ""; }
+        var installed = accessibility.Contains("__autoweaverAccessibility", StringComparison.Ordinal);
+        return "() => {\n" + (installed ? accessibility : "") + "\n;const matcher=(" + Engine + ")(" +
+            (installed ? "__autoweaverAccessibility" : "") + ");return items => items.map(h => matcher.available(h));}";
+    });
+    internal static string InstalledAvailableBatchFactory => InstalledBatchCall.Value;
+    // Read-only recipe inspection. Hidden matches never become actionable targets.
+    internal static string InstalledRecipeBatchFactory => InstalledBatchCall.Value.Replace(
+        "items => items.map(h => matcher.available(h))", "matcher.recipeBatch", StringComparison.Ordinal);
     /// <summary>Background: (element, hints JSON) → null when the element fits the recorded hints, else the contradiction.</summary>
     public static readonly string ContradictsCall = "(e, s) => (" + Engine + ")().contradicts(e, JSON.parse(s))";
     /// <summary>Background: (hints JSON) → the scroll area that holds the recorded item's list (a virtualised list), or null.</summary>
@@ -173,7 +187,19 @@ public static class TargetMatch
   if (!a11y && typeof __autoweaverAccessibility !== 'undefined') a11y = __autoweaverAccessibility;
   const ACCEPT = 4.5, MARGIN = 1.5;
   // Whitespace normalised as Patchright does for text matching (zero-width spaces and soft hyphens dropped).
-  const clean = v => String(v == null ? '' : v).replace(/[\u200b\u00ad]/g, '').replace(/\s+/g, ' ').trim();
+  // Pure string normalization only: never cache DOM reads or matching evidence.
+  // Bound both entry count and input length so large page text cannot be retained.
+  const normalizedText = new Map();
+  function clean(v) {
+    const text = String(v == null ? '' : v);
+    if (text.length <= 256 && normalizedText.has(text)) return normalizedText.get(text);
+    const result = text.replace(/[\u200b\u00ad]/g, '').replace(/\s+/g, ' ').trim();
+    if (text.length <= 256) {
+      if (normalizedText.size >= 256) normalizedText.clear();
+      normalizedText.set(text, result);
+    }
+    return result;
+  }
   const quote = value => '"' + String(value).replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/[\n\r\f]/g, c => '\\' + c.charCodeAt(0).toString(16) + ' ') + '"';
   const isElement = node => !!node && node.nodeType === 1;
   // ---------------------------------------------------------------- text, read the way Patchright reads it
@@ -506,6 +532,15 @@ public static class TargetMatch
   // ---------------------------------------------------------------- scoring
   function scoreText(kind, actual, recorded, hit, miss, out) {
     if (!recorded) return;
+    if (out.quiet) {
+      // No formatted explanation is consumed by a recipe availability read.
+      switch (compareText(actual, recorded)) {
+        case 'same': out.total += hit; out.identity = true; break;
+        case 'numbers': out.total += 0.75; break;
+        case 'other': out.total -= miss; break;
+      }
+      return;
+    }
     const shown = clean(recorded).slice(0, 40);
     switch (compareText(actual, recorded)) {
       case 'same': out.total += hit; out.identity = true; out.reasons.push(kind + ' "' + shown + '"'); break;
@@ -515,12 +550,13 @@ public static class TargetMatch
     }
   }
   function context() { return { items: new Map(), view: { width: innerWidth, height: innerHeight, scrollX, scrollY } }; }
-  function baseScore(el, h, ctx) {
-    const out = { total: 0, identity: false, reasons: [], against: [] };
-    if (h.tag) { if (el.localName === h.tag) { out.total += 1; } else { out.total -= 1.5; out.against.push('tag ' + el.localName); } }
-    const role = roleOf(el);
-    if (h.role) { if (role === h.role) { out.total += 1; out.reasons.push('role ' + role); } else { out.total -= 1; out.against.push('role ' + (role || 'none')); } }
-    if (h.type) { const type = el.getAttribute('type') || ''; if (type === h.type) out.total += 0.5; else if (type) { out.total -= 1; out.against.push('type ' + type); } }
+  const noDetails = Object.freeze([]);
+  function baseScore(el, h, ctx, facts, quiet = false) {
+    const out = { total: 0, identity: false, quiet, reasons: quiet ? noDetails : [], against: quiet ? noDetails : [] };
+    if (h.tag) { if (el.localName === h.tag) { out.total += 1; } else { out.total -= 1.5; if (!quiet) out.against.push('tag ' + el.localName); } }
+    const role = facts ? facts.role : roleOf(el);
+    if (h.role) { if (role === h.role) { out.total += 1; if (!quiet) out.reasons.push('role ' + role); } else { out.total -= 1; if (!quiet) out.against.push('role ' + (role || 'none')); } }
+    if (h.type) { const type = el.getAttribute('type') || ''; if (type === h.type) out.total += 0.5; else if (type) { out.total -= 1; if (!quiet) out.against.push('type ' + type); } }
     if (h.item && h.item.item && h.item.text) {
       // Compared exactly: the item's text is its identity (Item 57 is not Item 58), and so is its group's (0.20.6): the same
       // answer in another question is another item.
@@ -531,8 +567,8 @@ public static class TargetMatch
         else { out.total += 4; out.identity = true; out.reasons.push('item "' + clean(h.item.text) + '"' + (validWithin(h.item.within) ? ' in "' + clean(h.item.within.text).slice(0, 40) + '"' : '')); }
       } else out.total -= 1;
     }
-    scoreText('text', textOf(el), h.text, 2.5, 1.5, out);
-    scoreQuestionLabel('label', labelOf(el), h.label, h, 2.5, 1, out);
+    scoreText('text', facts ? facts.text : textOf(el), h.text, 2.5, 1.5, out);
+    scoreQuestionLabel('label', facts ? facts.label : labelOf(el), h.label, h, 2.5, 1, out);
     if (Array.isArray(h.classes) && h.classes.length) {
       const shared = h.classes.filter(c => el.classList.contains(c)).length;
       if (shared) { out.total += Math.min(1.5, shared * 0.5); out.reasons.push(shared + ' class' + (shared > 1 ? 'es' : '')); }
@@ -542,7 +578,7 @@ public static class TargetMatch
       const shared = h.regions.filter(r => r && mine.some(m => m.role === r.role && m.name === clean(r.name)));
       if (shared.length) { out.total += Math.min(1.5, shared.length * 0.75); out.reasons.push('in ' + shared.map(r => r.name || r.role).join(', ')); }
     }
-    out.total += positionEvidence(el.getBoundingClientRect(), h, ctx.view);
+    out.total += positionEvidence(facts ? facts.rect : el.getBoundingClientRect(), h, ctx.view);
     return out;
   }
   // The accessible name is the costliest question: asked only of candidates it can still make relevant.
@@ -584,23 +620,81 @@ public static class TargetMatch
     }
     return out;
   }
-  function plausible(el, h) {
+  function plausible(el, h, hiddenOnly = false) {
     if (el.hasAttribute('data-autoweaver-overlay') || el.matches('script,style,noscript,template,head,meta,title,link,html,body')) return false;
     if (h.tag && el.localName !== h.tag && !(h.role && roleOf(el) === h.role)) return false;
-    return rendered(el) && !(sensitive(el) && !h.sensitive);
+    return (hiddenOnly ? !rendered(el) && !el.matches('input[type=hidden]') : rendered(el)) && !(sensitive(el) && !h.sensitive);
   }
-  function match(h, availability = false) {
+  // The batch is one synchronous, read-only DOM snapshot. No element, style,
+  // candidate list or decision survives this call, including on exceptions.
+  function recipeBatch(items, defaults) {
+    const batch = items.length > 1 ? { elements: all(document, []), facts: new Map() } : null;
+    return items.map(h => {
+      const live = match(h, true, false, batch, defaults);
+      if (live.status !== 'none') return live;
+      const hidden = match(h, false, true, batch, defaults);
+      return hidden.status === 'unique' ? { ...hidden, status: 'hidden' } : hidden.status === 'ambiguous' ? hidden : live;
+    });
+  }
+  function candidatesFor(batch, h, hiddenOnly) {
+    // These are the only hint fields used by plausible(). Keep just the last
+    // candidate list per visibility mode, even on pages with thousands of nodes.
+    const key = hiddenOnly ? 'hidden' : 'visible';
+    const last = batch[key];
+    if (last && last.tag === h.tag && last.role === h.role && last.sensitive === h.sensitive) return last.elements;
+    const elements = batch.elements.filter(el => plausible(el, h, hiddenOnly));
+    batch[key] = { tag: h.tag, role: h.role, sensitive: h.sensitive, elements };
+    return elements;
+  }
+  function batchFacts(batch, el) {
+    let facts = batch.facts.get(el);
+    if (!facts) {
+      facts = { role: roleOf(el), text: textOf(el), label: labelOf(el), rect: el.getBoundingClientRect() };
+      batch.facts.set(el, facts);
+    }
+    return facts;
+  }
+  // Simple hints can acquire identity only through an exact text or label
+  // comparison. A change in numbers can affect score but never proves identity.
+  // Index just the current plausible list, separately for live and hidden controls.
+  // A hit still goes through the complete scorer with every possible rival.
+  function possibleIdentity(batch, h, hiddenOnly, elements) {
+    if (!elements.length || (!h.text && !h.label)) return false;
+    const list = hiddenOnly ? batch.hidden : batch.visible;
+    if (!list.labels) {
+      const texts = new Set(), labels = new Set();
+      for (const el of elements) {
+        const facts = batchFacts(batch, el);
+        const text = clean(facts.text).toLowerCase(), label = clean(facts.label.slice(0, 120)).toLowerCase();
+        if (text) texts.add(text);
+        if (label) labels.add(label);
+      }
+      list.texts = texts; list.labels = labels;
+    }
+    return (h.text && list.texts.has(clean(h.text).toLowerCase())) ||
+           (h.label && list.labels.has(clean(h.label).toLowerCase()));
+  }
+  const noIdentity = Object.freeze({ status: 'none' });
+  function match(h, availability = false, hiddenOnly = false, batch = null, defaults = null) {
     if (!h || typeof h !== 'object') return { status: 'none', count: 0, candidates: 0, reasons: ['no recorded hints'] };
+    const grouped = !!recordedGroup(h);
+    // Item, group and question matching use detailed reasons internally.
+    const quiet = !!batch && !grouped && !h.item && !h.name && !h.questionPattern && !h.classes?.length && !h.regions?.length;
+    const elements = batch ? candidatesFor(batch, h, hiddenOnly) : all(document, []);
+    if (quiet && !possibleIdentity(batch, h, hiddenOnly, elements)) return noIdentity;
+    // Sparse hints omit only empty/false fields and geometry defaults. No
+    // geometry is used above. Restore them before the first actual score.
+    if (defaults) h = { ...defaults, sensitive: false, ...h };
     const ctx = context();
     const scored = [];
-    for (const el of all(document, [])) {
-      if (!plausible(el, h)) continue;
-      const out = baseScore(el, h, ctx);
+    for (const el of elements) {
+      if (!batch && !plausible(el, h, hiddenOnly)) continue;
+      const facts = batch ? batchFacts(batch, el) : undefined;
+      const out = baseScore(el, h, ctx, facts, quiet);
       scored.push({ el, score: out.total, identity: out.identity, reasons: out.reasons, against: out.against, doubt: '' });
     }
     // The name moves a score by -1 to +2.5 and the group by -3 to +2. A candidate that cannot reach a winning score, or
     // come within the margin of the best one, keeps its score without them (it cannot change the decision).
-    const grouped = !!recordedGroup(h);
     if ((h.name || grouped) && scored.length) {
       const positionalItem = !!(h.item && /:nth-of-type\(/.test(String(h.item.item)));
       const gain = (h.name ? 2.5 : 0) + (grouped ? GROUP_HIT : 0), drop = (h.name ? 1 : 0) + (grouped ? GROUP_MISS + (positionalItem ? 4 : 0) : 0);
@@ -614,9 +708,12 @@ public static class TargetMatch
         s.score = out.total; s.identity = out.identity;
       }
     }
+    // The recipe probe consumes only status for rejected targets. A set
+    // entirely below the rounded acceptance floor cannot win or be ambiguous.
+    if (batch && !scored.some(s => Math.round(s.score * 100) / 100 >= ACCEPT)) return { status: 'none' };
     for (const s of scored) {
       s.score = Math.round(s.score * 100) / 100;   // the same decision for the same page, without float noise
-      if (s.score >= ACCEPT - MARGIN) s.doubt = doubtful(s.el);
+      if (!hiddenOnly && s.score >= ACCEPT - MARGIN) s.doubt = doubtful(s.el);
     }
     if (h.questionPattern) {
       const groups = new Set(scored.filter(s => !s.doubt && s.identity && s.score >= ACCEPT && questionMatches(questionGroup(s.el, h)?.name, h.questionPattern)).map(s => questionGroup(s.el, h)?.el));
@@ -733,7 +830,7 @@ public static class TargetMatch
     if (!last.startsWith('item=')) return false;
     try { const spec = parseItem(last); return /:nth-of-type\(/.test(spec.item) || /:nth-of-type\(/.test(spec.target); } catch (_) { return false; }
   }
-  return { parseItem, itemQuery, keyText, fullText, volatileText, groupOf, questionGroup, questionMatches, positionalItem, match, available: h => match(h, true), contradicts, score, cssFor, listArea, listScroller, compareText, positionEvidence, decide };
+  return { parseItem, itemQuery, keyText, fullText, volatileText, groupOf, questionGroup, questionMatches, positionalItem, match, recipeBatch, available: h => match(h, true), hidden: h => match(h, false, true), contradicts, score, cssFor, listArea, listScroller, compareText, positionEvidence, decide };
 }
 """;
 }

@@ -18,7 +18,7 @@ public static class TestIsolation
 
     /// <summary>The pure rule: is this command line (or inherited environment) a test?</summary>
     public static bool IsTest(IEnumerable<string> args, string? inheritedRoot) =>
-        !string.IsNullOrWhiteSpace(inheritedRoot) || args.Any(a => a.Contains("check", StringComparison.OrdinalIgnoreCase) || a.Contains("self-test", StringComparison.OrdinalIgnoreCase) || a == TestRootArgument);
+        !string.IsNullOrWhiteSpace(inheritedRoot) || args.Any(a => a.Contains("check", StringComparison.OrdinalIgnoreCase) || a.Contains("self-test", StringComparison.OrdinalIgnoreCase) || a == "--ui-benchmark" || a == TestRootArgument);
 
     /// <summary>
     /// For a process started by Task Scheduler in a controlled test (which cannot pass environment variables): names the

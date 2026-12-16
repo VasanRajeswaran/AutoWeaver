@@ -260,9 +260,12 @@ public partial class MainWindow
         StepGrouping.Assign(flow, [flow.Steps[4], flow.Steps[5]], search.Id);
         var nest = new StepNest { Name = "Pick a check", Mode = StepNests.RandomMode, Collapsed = false }; flow.Nests.Add(nest);   // an expanded randomized nest, for the preview
         flow.Steps[7].NestId = nest.Id; flow.Steps[8].NestId = nest.Id;
+        var checks = new StepGroup { Name = "Checks", Color = "#A78BFA" }; flow.Groups.Add(checks);
+        StepGrouping.Assign(flow, [flow.Steps[7], flow.Steps[8]], checks.Id);
         flow.Steps[2].ApiEndpoint = "https://api.example.test/password";   // an API value, for its badge
         SetWorkflow(flow);
-        StepsList.SelectedIndex = 3;   // a selected row, for the preview
+        flow.Steps[1].Status = "Passed"; flow.Steps[2].Status = "Running";
+        StepsList.SelectedIndex = 1;   // first grouped step selection must not select the header
     }
 
     internal void PreviewLog(params string[] lines)
@@ -309,7 +312,88 @@ public partial class MainWindow
             await window.Dispatcher.InvokeAsync(() => { }, System.Windows.Threading.DispatcherPriority.ApplicationIdle);
             if (!window._closing || window._ipTimer.IsEnabled || window._ipStateChanged != null)
                 throw new InvalidOperationException("Shutdown left the IP timer or VPN listener attached.");
+            if (!window._windowLifetime.IsCancellationRequested || window._controlTimer.IsEnabled)
+                throw new InvalidOperationException("Shutdown did not cancel scheduler polling and stop its timer.");
         }
         finally { if (!window._closing) window.Close(); }
+    }
+
+    internal static async Task CheckClosePolicyAsync(bool keep)
+    {
+        if (!TestIsolation.Active) throw new InvalidOperationException("Isolated check only.");
+        var window = new MainWindow { RunSelfTestOnLoad = true, UiPreviewMode = true,
+            ShowActivated = false, ShowInTaskbar = false, WindowStartupLocation = WindowStartupLocation.Manual, Left = -20000, Top = -20000 };
+        var closed = false;
+        window.Closed += (_, _) => closed = true;
+        try
+        {
+            window.Show();
+            var limit = DateTime.UtcNow.AddSeconds(20);
+            while (!window._ready && DateTime.UtcNow < limit) await Task.Delay(50);
+            if (!window._ready) throw new Exception("Studio did not become ready.");
+            var browser = window._studioBrowserProcess;
+            var browserId = browser?.Id;
+            var path = System.IO.Path.Combine(TestIsolation.Root!, "close-draft.awflow");
+            var flow = new Models.Workflow { Steps = new() { new() { Kind = "wait", DelayMs = 1000, Label = "Saved" } } };
+            window._store.SaveAs(flow, path); var catalog = WorkflowDatabase.InitializeRecipes(path);
+            window.SetWorkflow(WorkflowDatabase.OpenRecipeEditor(path, catalog.OriginalRecipe));
+            var pending = window.StepDelayBox;
+            window._browserSettings.KeepServerWorkerRunningAfterStudioCloses = keep;
+            window._unattendedWorker.StartWorker();
+            limit = DateTime.UtcNow.AddSeconds(20);
+            while (!window._unattendedWorker.GetStatus().IsRunning && DateTime.UtcNow < limit) await Task.Delay(50);
+            if (!window._unattendedWorker.GetStatus().IsRunning) throw new Exception("Worker did not start.");
+            pending.GetBindingExpression(System.Windows.Controls.TextBox.TextProperty)!.UpdateTarget();
+            pending.Text = "2156";
+            using var helper = Process.Start(new ProcessStartInfo(Environment.ProcessPath!, "--owned-helper-check") { UseShellExecute = false, CreateNoWindow = true })!;
+            EngineMaintenance.TrackOwnedHelper(Process.GetProcessById(helper.Id));
+            window._exerciseClosePathForChecks = true;
+            window.Close(); window.Close(); // Repeated close during async cleanup is harmless.
+            limit = DateTime.UtcNow.AddSeconds(40);
+            while (!closed && DateTime.UtcNow < limit) await Task.Delay(50);
+            if (!closed) throw new Exception("Close policy left the window open.");
+            await helper.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(5));
+
+            if (WorkflowDatabase.OpenRecipeEditor(path, catalog.OriginalRecipe).Steps[0].DelayMs != 2156) throw new Exception($"Close lost the uncommitted delay: input={pending.Text}, model={window._workflow.Steps[0].DelayMs}, dirty={window._dirty}, accepted={window._shutdownAccepted}.");
+            if (window._unattendedWorker.GetStatus().IsRunning != keep) throw new Exception("Worker keep/stop setting not respected.");
+            if (browserId is { } id)
+            {
+                try { using var process = Process.GetProcessById(id); if (!process.HasExited) throw new Exception("Studio browser left running."); }
+                catch (ArgumentException) { }
+            }
+            System.IO.File.WriteAllText(System.IO.Path.Combine(AppContext.BaseDirectory, keep ? "close-keep-check.txt" : "close-stop-check.txt"), "PASS close commits pending recipe edits; repeated close is safe; owned browser exited; worker policy respected.");
+        }
+        finally { await window._unattendedWorker.StopWorkerAndWaitAsync(); if (!closed) { window._exerciseClosePathForChecks = false; window.Close(); } }
+    }
+
+    internal static async Task CheckMhtmlSaveAsync()
+    {
+        var window = new MainWindow { RunSelfTestOnLoad = true, UiPreviewMode = true, ShowActivated = false, ShowInTaskbar = false,
+            WindowStartupLocation = WindowStartupLocation.Manual, Left = -20000, Top = -20000 };
+        try
+        {
+            window.Show();
+            var deadline = DateTime.UtcNow.AddSeconds(20);
+            while (!window._ready && DateTime.UtcNow < deadline) await Task.Delay(50);
+            if (!window._ready) throw new Exception("Test browser did not start.");
+            var core = window.Browser.LiveCore();
+            var fixture = System.IO.Path.Combine(TestIsolation.Root!, "archive-fixture.html");
+            await System.IO.File.WriteAllTextAsync(fixture, "<html><head><title>Local archive fixture</title><style>body{color:navy}</style></head><body><h1>ARCHIVE_FIXTURE_2156</h1><input id='field' value='local fixture'><button>Local button</button></body></html>");
+            await window._engine.NavigateAsync(LocalPage.FromPath(fixture));
+            if (!(await core.ExecuteScriptAsync("document.title")).Contains("Local archive fixture")) throw new Exception("Local archive fixture was not loaded.");
+            var url = core.Source;
+            var path = System.IO.Path.Combine(TestIsolation.Root!, "saved-page.mhtml");
+            await MhtmlPageArchive.SaveAsync(core, path);
+            var content = await System.IO.File.ReadAllTextAsync(path);
+            if (!content.Contains("multipart/related") || !content.Contains("ARCHIVE_FIXTURE_2156")) throw new Exception("Archive omitted the local page.");
+            if (core.Source != url) throw new Exception("Saving navigated away from the page.");
+            using var cancelled = new CancellationTokenSource(); cancelled.Cancel();
+            try { await MhtmlPageArchive.SaveAsync(core, path, cancelled.Token); throw new Exception("Cancelled save was accepted."); }
+            catch (OperationCanceledException) { }
+            if (await System.IO.File.ReadAllTextAsync(path) != content) throw new Exception("Cancelled save replaced the existing file.");
+            if (System.IO.Directory.GetFiles(TestIsolation.Root!, ".autoweaver-page-*.tmp").Length != 0) throw new Exception("Temporary file left behind.");
+            System.IO.File.WriteAllText(System.IO.Path.Combine(AppContext.BaseDirectory, "mhtml-save-check.txt"), "PASS archive contains local DOM and MIME resources; save does not navigate; cancelled save preserves existing file; no temporary files remain.");
+        }
+        finally { await window.CloseStudioResourcesAsync(); window.Close(); }
     }
 }

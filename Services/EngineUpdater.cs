@@ -1,4 +1,4 @@
-using System.Diagnostics;
+﻿using System.Diagnostics;
 using System.IO;
 using System.IO.Compression;
 using System.Net;
@@ -36,7 +36,8 @@ public static class EngineUpdater
         if (updateLock == null) return "Another engine update is already running.";
         var manifest = EngineStore.Load();
         EngineStore.Collect(manifest);   // also clears staging left by an interrupted update
-        if (!manifest.AutoUpdate && !force) return "Automatic engine updates are off.";
+        if (!manifest.TestNewerVersions && !force) return "Automatic engine updates are off.";
+        try { File.WriteAllText(PassFile, Environment.ProcessId.ToString()); } catch (IOException) { }
         manifest.LastCheck = DateTimeOffset.UtcNow; EngineStore.Save(manifest);
         EngineStore.Log("Update check started.");
         var summary = new List<string>();
@@ -399,15 +400,7 @@ public static class EngineUpdater
                 var cabSigned = Authenticode.Check(cab) == 0;
                 if (cabSigned) Authenticode.Require(cab, "Microsoft Corporation");
                 var expanded = Path.Combine(stage, "x"); Directory.CreateDirectory(expanded);
-                // Microsoft's documented way to unpack the package.
-                var start = new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "expand.exe")) { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true };
-                start.ArgumentList.Add(cab); start.ArgumentList.Add("-F:*"); start.ArgumentList.Add(expanded);
-                using (var process = Process.Start(start)!)
-                {
-                    _ = process.StandardOutput.ReadToEndAsync(ct);
-                    await WaitOrEndAsync(process, TimeSpan.FromMinutes(10), ct);
-                    if (process.ExitCode != 0) throw new UpdateRejected("Windows could not expand the fixed-version package (exit " + process.ExitCode + ").");
-                }
+                await ExpandCabAsync(cab, expanded, ct);
                 var exe = Directory.GetFiles(expanded, "msedgewebview2.exe", SearchOption.AllDirectories).FirstOrDefault() ?? throw new UpdateRejected("The package has no msedgewebview2.exe.");
                 var runtime = Path.GetDirectoryName(exe)!;
                 var fileVersion = FileVersionInfo.GetVersionInfo(exe).FileVersion;
@@ -421,15 +414,7 @@ public static class EngineUpdater
                 }
                 if (signed < 5) throw new UpdateRejected("The runtime has too few signed binaries.");
                 Directory.Move(runtime, target);
-                // Required by Microsoft for Fixed Version 120+ on Windows 10 / Server (renderers run in an app container).
-                foreach (var sid in new[] { "*S-1-15-2-2", "*S-1-15-2-1" })
-                {
-                    var grant = new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "icacls.exe")) { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true };
-                    grant.ArgumentList.Add(target); grant.ArgumentList.Add("/grant"); grant.ArgumentList.Add(sid + ":(OI)(CI)(RX)");
-                    using var acl = Process.Start(grant)!;
-                    _ = acl.StandardOutput.ReadToEndAsync(ct);
-                    await acl.WaitForExitAsync(ct);
-                }
+                await GrantAppContainerAccessAsync(target, ct);
                 EngineStore.Log($"Studio WebView2 {version}: official Fixed Version package from {uri.Host}{(cabSigned ? " (package signed by Microsoft)" : "")}; all {signed} executables and libraries carry valid signatures.");
             }
             var record = new EngineRecord { Version = version, Path = target, BuildId = "webview2-fixed-" + version, Source = $"Microsoft WebView2 Fixed Version {version} (official package, {MicrosoftDeliveryHost})" };
@@ -443,6 +428,47 @@ public static class EngineUpdater
         catch (UpdateRejected rejected) { Reject(manifest, EngineStore.WebView2, version, rejected.Message); return $"Studio WebView2 {version} rejected: {rejected.Message}"; }
         catch (UpdateDeferred deferred) { Defer(manifest, EngineStore.WebView2, version, deferred.Message); return $"Studio WebView2 {version} deferred: {deferred.Message}"; }
         finally { if (Directory.Exists(stage)) try { Directory.Delete(stage, true); } catch { } }
+    }
+
+    /// <summary>Microsoft's documented way to unpack the Fixed Version package.</summary>
+    internal static async Task ExpandCabAsync(string cab, string folder, CancellationToken ct)
+    {
+        var start = new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "expand.exe")) { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true };
+        start.ArgumentList.Add("-R"); start.ArgumentList.Add(cab); start.ArgumentList.Add("-F:*"); start.ArgumentList.Add(folder);
+        using var process = Process.Start(start)!;
+        _ = process.StandardOutput.ReadToEndAsync(ct);
+        await WaitOrEndAsync(process, TimeSpan.FromMinutes(10), ct);
+        if (process.ExitCode != 0) throw new UpdateRejected("Windows could not expand the fixed-version package (exit " + process.ExitCode + ").");
+    }
+
+    /// <summary>Required by Microsoft for Fixed Version 120+ on Windows 10 / Server (renderers run in an app container).</summary>
+    internal static async Task GrantAppContainerAccessAsync(string target, CancellationToken ct)
+    {
+        foreach (var sid in new[] { "*S-1-15-2-2", "*S-1-15-2-1" })
+        {
+            var grant = new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "icacls.exe")) { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true };
+            grant.ArgumentList.Add(target); grant.ArgumentList.Add("/grant"); grant.ArgumentList.Add(sid + ":(OI)(CI)(RX)");
+            using var acl = Process.Start(grant)!;
+            _ = acl.StandardOutput.ReadToEndAsync(ct);
+            await acl.WaitForExitAsync(ct);
+        }
+    }
+
+    private static string PassFile => Path.Combine(EngineStore.Root, "update.pid");
+
+    /// <summary>Ends an update pass another process is running, with its tests (the person chose Install, which needs the folder).</summary>
+    internal static void EndRunningPass()
+    {
+        try
+        {
+            if (!File.Exists(PassFile) || !int.TryParse(File.ReadAllText(PassFile), out var id) || id == Environment.ProcessId) return;
+            using var pass = Process.GetProcessById(id); using var self = Process.GetCurrentProcess();
+            // The number may belong to another program by now: only an AutoWeaver started before the file was written.
+            if (pass.ProcessName != self.ProcessName || pass.StartTime.ToUniversalTime() > File.GetLastWriteTimeUtc(PassFile)) return;
+            pass.Kill(entireProcessTree: true); pass.WaitForExit(5000);
+            EngineStore.Log("The update check that was running was stopped for an install.");
+        }
+        catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception) { }
     }
 
     private static (string Revision, string Version)? PinnedBrowser(string driverFolder)

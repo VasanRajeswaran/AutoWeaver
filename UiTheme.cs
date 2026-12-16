@@ -79,6 +79,52 @@ public static class UiTheme
     /// <summary>A line of text in a status colour (for messages that are not a badge).</summary>
     public static TextBlock StatusText(string text, UiStatus status) { var t = Body(text); t.Foreground = ForStatus(status); return t; }
 
+    // Compact title block shared by the management windows.
+    public static DockPanel WorkspaceHeader(string icon, string title, string? subtitle = null)
+    {
+        var row = new DockPanel { VerticalAlignment = VerticalAlignment.Center };
+        var tile = new Border {
+            Background = BackgroundFor(UiStatus.Accent), CornerRadius = new CornerRadius(10),
+            Width = 40, Height = 40, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0,0,12,0),
+            Child = Glyph(icon, 23, AccentText)
+        };
+        DockPanel.SetDock(tile, Dock.Left);
+        row.Children.Add(tile);
+        var titles = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
+        titles.Children.Add(new TextBlock { Text = title, FontSize = 20, FontWeight = FontWeights.SemiBold,
+            TextTrimming = TextTrimming.CharacterEllipsis, ToolTip = title });
+        if (!string.IsNullOrEmpty(subtitle))
+            titles.Children.Add(new TextBlock { Text = subtitle, FontSize = 12, Foreground = Muted,
+                TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0,2,0,0) });
+        row.Children.Add(titles);
+        return row;
+    }
+
+    public static FluentIcon Glyph(string icon, double size = 16, Brush? color = null)
+    {
+        var glyph = new FluentIcon { Data = R<Geometry>("Fi." + icon), Size = size, HorizontalAlignment = HorizontalAlignment.Center };
+        if (color != null) glyph.Foreground = color;
+        return glyph;
+    }
+
+    public static StackPanel IconLabel(string icon, string label, double size = 16)
+    {
+        var row = new StackPanel { Orientation = Orientation.Horizontal };
+        row.Children.Add(Glyph(icon, size));
+        if (label.Length != 0) row.Children.Add(new TextBlock { Text = label, Margin = new Thickness(6,0,0,0), VerticalAlignment = VerticalAlignment.Center });
+        return row;
+    }
+
+    public static Button Command(string label, string icon, Action click, string style = "Secondary", bool iconOnly = false)
+    {
+        var button = Button(label, click);
+        button.Content = IconLabel(icon, iconOnly ? "" : label);
+        button.SetResourceReference(FrameworkElement.StyleProperty, style);
+        button.Padding = new Thickness(iconOnly ? 6 : 9, 4, iconOnly ? 6 : 9, 4);
+        if (iconOnly) button.ToolTip = label;
+        return button;
+    }
+
     // ------------------------------------------------------------------ surfaces
 
     public static Border Card(UIElement child, Thickness? margin = null)

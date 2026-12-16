@@ -12,18 +12,18 @@ public sealed class DisplayDriverWindow : HostableWindow
     private readonly TextBox _log = new() { IsReadOnly = true, TextWrapping = TextWrapping.Wrap, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, MinHeight = 115, MaxHeight = 190 };
     private readonly ComboBox _resolution = new() { MinWidth = 180, HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(0, 6, 0, 12) };
     private readonly Button _install = new() { Content = "Install Display Driver", IsEnabled = false, Margin = new Thickness(8, 0, 0, 0) };
-    private readonly Button _refresh = new() { Content = "Refresh check" };
+    private readonly Button _refresh = new() { Content = "Refresh Check" };
     private readonly Button _close = new() { Content = "Close", IsCancel = true, Margin = new Thickness(8, 0, 0, 0) };
     private bool _busy;
 
     public DisplayDriverWindow()
     {
         SetResourceReference(StyleProperty, typeof(Window));
-        Title = "AutoWeaver · Display driver";
+        Title = "AutoWeaver · Display Driver";
         Width = 680; Height = 680; MinWidth = 600; MinHeight = 560;
         WindowStartupLocation = WindowStartupLocation.CenterOwner;
         var panel = new StackPanel { Margin = new Thickness(24) };
-        panel.Children.Add(UiTheme.PageTitle("Display driver"));
+        panel.Children.Add(UiTheme.PageTitle("Display Driver"));
         AddText("Custom setup for a persistent Windows virtual display. Choose one monitor resolution; setup downloads and verifies the display driver, then asks Windows to install it.", 12);
         AddText($"Virtual Display Driver {DisplayDriverInstaller.Release} · SignPath Foundation\nOne monitor · 60 Hz · x64 Windows", 12);
         var links = new WrapPanel { Margin = new Thickness(0, 8, 0, 12) };

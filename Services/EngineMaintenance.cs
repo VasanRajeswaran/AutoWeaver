@@ -17,14 +17,24 @@ public static class EngineMaintenance
     public static readonly TimeSpan MissingBrowserRetry = TimeSpan.FromMinutes(15);
     public static string ExpediteFlag => Path.Combine(EngineStore.Root, "check-now.flag");
 
-    public static bool StartUpdateIfDue(IEnumerable<WorkflowSchedule>? schedules)
+    internal static bool RunDueSoon(IEnumerable<WorkflowSchedule>? schedules)
+    {
+        var soon = DateTimeOffset.UtcNow.AddMinutes(20);
+        return schedules?.Any(s => s.Enabled && s.Slots.Any(slot =>
+            slot.Status is ScheduledRunStatus.Pending or ScheduledRunStatus.Running && slot.DueAt <= soon)) == true;
+    }
+
+    public static bool StartUpdateIfDue(IEnumerable<WorkflowSchedule>? schedules) =>
+        StartUpdateIfDue(RunDueSoon(schedules), CancellationToken.None);
+
+    internal static bool StartUpdateIfDue(bool dueSoon, CancellationToken lifetime)
     {
         try
         {
-            if (TestIsolation.Active) return false;   // a test never starts a real update pass
+            if (lifetime.IsCancellationRequested || TestIsolation.Active) return false;
             var manifest = EngineStore.Load();
             var expedite = File.Exists(ExpediteFlag);
-            if (!manifest.AutoUpdate && !expedite) return false;
+            if (!manifest.TestNewerVersions && !expedite) return false;
             // A new AutoWeaver release looks again at once (it may accept a version an older build rejected).
             var newRelease = manifest.AutoWeaverVersion.Length > 0 && manifest.AutoWeaverVersion != (typeof(EngineMaintenance).Assembly.GetName().Version?.ToString() ?? "");
             // 0.20.6 (review): with no usable background browser, runs cannot start at all (the worker waits for it), so the
@@ -35,8 +45,7 @@ public static class EngineMaintenance
             var wait = missingBrowser ? MissingBrowserRetry : Interval;
             if (!expedite && !newRelease && manifest.LastCheck is { } last && DateTimeOffset.UtcNow - last < wait) return false;
             if (EngineStore.UpdateRunning) return false;
-            var soon = DateTimeOffset.UtcNow.AddMinutes(20);
-            if (!missingBrowser && schedules?.Any(s => s.Enabled && s.Slots.Any(slot => slot.Status is ScheduledRunStatus.Pending or ScheduledRunStatus.Running && slot.DueAt <= soon)) == true) return false;
+            if ((!missingBrowser && dueSoon) || lifetime.IsCancellationRequested) return false;
             if (expedite) try { File.Delete(ExpediteFlag); } catch { }
             Start(force: expedite);
             return true;
@@ -44,12 +53,45 @@ public static class EngineMaintenance
         catch (Exception) { return false; }
     }
 
+    private static readonly object OwnedGate = new();
+    private static readonly List<Process> OwnedHelpers = new();
+    private static Agent.ProcessKillJob? OwnedJob;
+    private static bool Exiting;
+
+    internal static void TrackOwnedHelper(Process process)
+    {
+        lock (OwnedGate)
+        {
+            _ = process.SafeHandle;
+            if (Exiting) { try { if (!process.HasExited) process.Kill(true); } finally { process.Dispose(); } return; }
+            foreach (var completed in OwnedHelpers.Where(p => p.HasExited).ToArray()) { OwnedHelpers.Remove(completed); completed.Dispose(); }
+            try { OwnedJob ??= new Agent.ProcessKillJob(); OwnedJob.Add(process); } catch { /* Retained process handle remains the fallback. */ }
+            OwnedHelpers.Add(process);
+        }
+    }
+
+    internal static void StopOwnedHelpers()
+    {
+        lock (OwnedGate)
+        {
+            Exiting = true;
+            try { OwnedJob?.Dispose(); } finally { OwnedJob = null; }
+            foreach (var process in OwnedHelpers)
+            {
+                try { if (!process.HasExited) process.Kill(entireProcessTree: true); }
+                catch (Exception ex) { ShutdownLog.Write("Owned update helper shutdown: " + ex.GetType().Name); }
+                finally { process.Dispose(); }
+            }
+            OwnedHelpers.Clear();
+        }
+    }
+
     public static void Start(bool force)
     {
         var start = new ProcessStartInfo(Environment.ProcessPath!) { UseShellExecute = false, CreateNoWindow = true };
         start.ArgumentList.Add("--engine-update");
         if (force) start.ArgumentList.Add("--force");
-        Process.Start(start)?.Dispose();
+        lock (OwnedGate) { if (Exiting) return; if (Process.Start(start) is { } process) TrackOwnedHelper(process); }
     }
 
     /// <summary>Asks for a check as soon as it is safe (the worker or the studio picks it up).</summary>

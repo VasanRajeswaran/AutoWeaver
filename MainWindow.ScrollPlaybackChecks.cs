@@ -50,7 +50,7 @@ public partial class MainWindow
         Workflow Cleaned(string url)
         {
             var w = Recorded(url);
-            var suggestions = WorkflowCleanup.Analyze(w);
+            var suggestions = WorkflowCleanup.Review(w);
             var before = w.Steps.ToList();
             WorkflowCleanup.Apply(w, suggestions);
             if (w.Steps.Any(s => s.Kind == "scroll") || WorkflowCleanup.MovementViolation(before, w.Steps) != null)

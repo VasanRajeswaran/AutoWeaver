@@ -118,8 +118,8 @@ public partial class MainWindow
     {
         var visible = AiModeHost.Visibility == Visibility.Visible && _aiMode?.Visibility == Visibility.Visible;
         if (_aiMode?.Visibility != Visibility.Visible) AiModeHost.Visibility = Visibility.Collapsed;
-        AiModeLabel.Text = state switch { "busy" => "AI working", "waiting" => "AI needs you", "paused" => "AI paused", _ => "AI Mode" };
-        AiModeIcon.Foreground = new SolidColorBrush(state switch
+        AiModeLabel.Text = state switch { "busy" => "AI Working", "waiting" => "AI Needs You", "paused" => "AI Paused", _ => "AI Mode" };
+        AiModeButton.Foreground = new SolidColorBrush(state switch
         {
             "busy" => UiTheme.C("AccentText"), "waiting" or "paused" => UiTheme.C("Warning"), "error" => UiTheme.C("Error"),
             _ => visible ? UiTheme.C("Success") : UiTheme.C("AccentText"),

@@ -1,4 +1,4 @@
-using System.Windows.Threading;
+﻿using System.Windows.Threading;
 using AutoWeaver.Models;
 using AutoWeaver.Services;
 
@@ -58,12 +58,18 @@ public partial class MainWindow
             var worker = _unattendedWorker;
             _forceRuns ??= new ForceRunCoordinator(StudioForceHost());
             var coordinator = _forceRuns;
+            var token = _windowLifetime.Token;
             await Task.Run(async () =>
             {
+                token.ThrowIfCancellationRequested();
                 // Only the process that sends the schedule polls: the Server Worker while it runs, otherwise the studio.
                 try { if (worker.GetStatus().IsRunning) return; } catch (Exception) { return; }
-                await coordinator.TickAsync(DateTimeOffset.UtcNow);
-            });
+                await coordinator.TickAsync(DateTimeOffset.UtcNow, token);
+                token.ThrowIfCancellationRequested();
+                await RemoteScheduler.TickAsync(new BackgroundJobStore(worker.RootDirectory), token);
+                token.ThrowIfCancellationRequested();
+                if (worker.GetSchedules().Any(s => s.Enabled)) worker.StartWorker();
+            }, token);
         }
         catch (Exception) { /* a busy file or an unexpected answer: the next tick tries again */ }
         finally { _controlTicking = false; }

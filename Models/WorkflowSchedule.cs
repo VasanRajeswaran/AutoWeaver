@@ -8,6 +8,7 @@ public sealed class WorkflowSchedule
     public string WorkflowId { get; set; } = "";
     public string WorkflowName { get; set; } = "";
     public bool Enabled { get; set; }
+    public bool IncludePreviousRecipeVersions { get; set; }
     public bool Unattended { get; set; } = true;
     /// <summary>"random": RunsPerDay well-spaced random times between StartTime and EndTime. "fixed": the listed FixedTimes.</summary>
     public string Mode { get; set; } = "random";

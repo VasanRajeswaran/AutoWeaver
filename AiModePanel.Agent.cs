@@ -874,11 +874,11 @@ public sealed partial class AiModePanel
     {
         var current = (_runtime?.State.Policy ?? _settings.AgentPolicy).Clone();
         var schema2 = PolicyAccess.Schema2;
-        var window = new Window { Title = "AI Mode · Agent permissions", Width = 600, SizeToContent = SizeToContent.Height, MaxHeight = SystemParameters.WorkArea.Height - 40, Owner = Window.GetWindow(this), WindowStartupLocation = WindowStartupLocation.CenterOwner, ResizeMode = ResizeMode.NoResize };
+        var window = new Window { Title = "AI Mode · Agent Permissions", Width = 600, SizeToContent = SizeToContent.Height, MaxHeight = SystemParameters.WorkArea.Height - 40, Owner = Window.GetWindow(this), WindowStartupLocation = WindowStartupLocation.CenterOwner, ResizeMode = ResizeMode.NoResize };
         window.SetResourceReference(StyleProperty, typeof(Window));
         var panel = new StackPanel { Margin = new Thickness(20) };
         Action refresh = () => { };
-        panel.Children.Add(AiCompletionAgentsWindow.Heading("Agent permissions", 18));
+        panel.Children.Add(AiCompletionAgentsWindow.Heading("Agent Permissions", 18));
         panel.Children.Add(new TextBlock { Text = _runtime != null ? "Changes apply to the running task from its next action, and to new tasks." : "New agent tasks start with these permissions.", Foreground = Muted, FontSize = 12, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 2, 0, 8) });
         TextBlock Section(string text) { var t = new TextBlock { Text = text, FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 10, 0, 2) }; panel.Children.Add(t); return t; }
         TextBlock Hint(string text) { var t = new TextBlock { Text = text, Foreground = Muted, FontSize = 11.5, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 2) }; panel.Children.Add(t); return t; }
@@ -912,7 +912,7 @@ public sealed partial class AiModePanel
         var inv = CultureInfo.InvariantCulture;
         var unattendedNow = current.Mode == "unattended";
 
-        Section("How the agent works");
+        Section("How The Agent Works");
         var unattended = Toggle(schema2
                 ? "Unattended: works through everything inside the permissions below without asking"
                 : "Unattended: works through everything these permissions allow without stopping; anything outside them waits for your approval, or ends the task if set to Stop (the task's time limit still applies)", unattendedNow,
@@ -931,7 +931,7 @@ public sealed partial class AiModePanel
         }
         var fill = Toggle("Fill in non-sensitive fields", current.AllowFill);
 
-        Section("Auto-Approve: what runs without asking");
+        Section("Auto-Approve: What Runs Without Asking");
         CheckBox? auto = null, submit = null, subs = null, accounts = null, upApprove = null;
         TextBox? subSites = null, accountSites = null;
         if (schema2)
@@ -983,7 +983,7 @@ public sealed partial class AiModePanel
         var uploads = Toggle("Upload files from these folders", current.AllowUploads);
         var uploadFolders = Lines("Upload folders (full paths, one per line)", current.UploadFolders, 36);
 
-        Section("Limits per task");
+        Section("Limits Per Task");
         numbers = null;
         var actions = Num("Actions", current.MaxActions.ToString(inv));
         var minutes = Num("Minutes", current.MaxMinutes.ToString(inv));

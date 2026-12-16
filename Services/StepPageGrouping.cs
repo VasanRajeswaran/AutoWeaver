@@ -182,7 +182,9 @@ public static partial class StepPageGrouping
                 // The questions (headings and fields) without the page's lasting frame (title, Next / Back, landmarks):
                 // a wizard keeps its frame while every stage replaces its questions.
                 var questions = before.Where(IsQuestion).ToList();
-                double? kept = questions.Count >= 2 ? questions.Count(after.Contains) / (double)questions.Count : null;
+                // A small wizard may have just one heading after excluding its active field/button.
+                // Ignoring that sole heading lets unchanged form landmarks hide a complete page replacement.
+                double? kept = questions.Count >= 1 ? questions.Count(after.Contains) / (double)questions.Count : null;
                 var newQuestions = after.Any(m => IsQuestion(m) && !before.Contains(m));
                 if (containment >= SamePageContainment && (kept ?? 1) >= SamePageContainment) Add(-2, "page content kept");
                 else if (jaccard < ReplacedJaccard || kept < ReplacedContent && newQuestions)

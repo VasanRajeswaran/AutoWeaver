@@ -16,7 +16,7 @@ public sealed class QuestionEditor : StackPanel
     {
         _recorded = QuestionMatching.Recorded(step);
         _prefix = new CheckBox { Content = "Match only this beginning of the question", IsChecked = step.Question?.Prefix ?? _recorded.Prefix, Margin = new(0, 9, 0, 4) };
-        Children.Add(new TextBlock { Text = "Question matching", FontSize = 17, Margin = new(0, 16, 0, 6) });
+        Children.Add(new TextBlock { Text = "Question Matching", FontSize = 17, Margin = new(0, 16, 0, 6) });
         Children.Add(new TextBlock { Text = _recorded.Text.Length == 0 ? "No question was captured. Pick a target inside the question to record its context."
             : "Recorded question" + (_recorded.Prefix ? " · only the beginning was saved" : ""), TextWrapping = TextWrapping.Wrap, Opacity = .8 });
         var original = new TextBox { Text = _recorded.Text, IsReadOnly = true, TextWrapping = TextWrapping.Wrap, MaxHeight = 100,
@@ -38,7 +38,7 @@ public sealed class QuestionEditor : StackPanel
         Children.Add(_prefix);
         Children.Add(new TextBlock { Text = "For an older truncated recording, keep this checked. If you enter the complete question, uncheck it to require the full text.", TextWrapping = TextWrapping.Wrap, Opacity = .8 });
         var menu = new ContextMenu();
-        var menuIgnore = new MenuItem { Header = "Ignore this wording ($IGNORE$)" }; menuIgnore.Click += (_, _) => IgnoreSelection(); menu.Items.Add(menuIgnore);
+        var menuIgnore = new MenuItem { Header = "Ignore This Wording ($IGNORE$)" }; menuIgnore.Click += (_, _) => IgnoreSelection(); menu.Items.Add(menuIgnore);
         menu.Items.Add(new Separator());
         foreach (var entry in new[] { ("Cut", ApplicationCommands.Cut), ("Copy", ApplicationCommands.Copy), ("Paste", ApplicationCommands.Paste), ("Select all", ApplicationCommands.SelectAll) })
             menu.Items.Add(new MenuItem { Header = entry.Item1, Command = entry.Item2, CommandTarget = _pattern });
