@@ -80,7 +80,7 @@ public sealed partial class PlaywrightWorkflowRunner
     private readonly HashSet<IPage> _armedDownloadPages = new();
     private readonly Dictionary<string, ILocator> _resolvedTargets = new(StringComparer.Ordinal);
     private readonly Dictionary<IPage, (string Action, string Prompt)> _dialogs = new();
-    private readonly List<Action> _unsubscribe = new();
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<object, Action> _unsubscribe = new(ReferenceEqualityComparer.Instance);
     private readonly List<object> _evidence = new();
     private Dictionary<string, string> _variables = new(StringComparer.Ordinal);
     private string? _unexpectedDialog;
@@ -135,7 +135,7 @@ public sealed partial class PlaywrightWorkflowRunner
                 for (var repetition = 1; repetition <= (settings.ProfileSession ? 1 : options.RepeatCount); repetition++)
                 {
                     _currentRepetition = repetition;
-                    _pages.Clear(); _resolvedTargets.Clear(); _completedRunVariables.Clear();
+                    _completedRunVariables.Clear();
                     await RunCoreAsync(workflow, new ReplayOptions { RepeatCount = 1, Speed = options.Speed,
                         UseWindowsCursor = false, UseRecipeDefault = options.UseRecipeDefault, RecipeManifest = options.RecipeManifest, IncludePreviousRecipeVersions = options.IncludePreviousRecipeVersions, TargetRuntimeSeconds = options.TargetRuntimeSeconds, ErrorObserved = options.ErrorObserved, ErrorRecovered = options.ErrorRecovered, Variables = new(variables, StringComparer.Ordinal), ResumeAtStepId = repetition == 1 ? options.ResumeAtStepId : null, ResumeNestChoices = repetition == 1 ? options.ResumeNestChoices : null }, settings, ct);
                     variables.Clear();
@@ -154,25 +154,60 @@ public sealed partial class PlaywrightWorkflowRunner
         finally
         {
             BrowserCrashGuard.Trace("bg: outer finally");
-            _apiInputValues.Clear();
-            // Unexpected failed Windows sign-ins during this run (the account lockout seen earlier): warn, with the cause to look for.
-            if (_signInBefore is { } signInBefore && WindowsSignInMonitor.Compare(signInBefore, WindowsSignInMonitor.Read(), $"the background run of '{workflow.Name}'") is { } signInWarning)
-                Log?.Invoke("WARNING: " + signInWarning);
-            _signInBefore = null;
-            foreach (var unsubscribe in _unsubscribe) unsubscribe();
-            _unsubscribe.Clear(); _pages.Clear(); _popups.Clear(); _downloads.Clear(); _dialogs.Clear(); _mousePositions.Clear();
-            _armedPopupPages.Clear(); _armedDownloadPages.Clear(); _resolvedTargets.Clear(); _variables.Clear(); _stepInput = null;
-            _model = null;
-            _followingCheckpoint = _checkpointAnchor = null; _navigationEpochs.Clear(); _navigationBaselines.Clear();
-            if (_evidenceWriter != null) { try { await _evidenceWriter.DisposeAsync(); } catch (IOException) { } _evidenceWriter = null; }
-            EndPauseScope();
-            Volatile.Write(ref _running, 0);
-            BrowserCrashGuard.Trace("bg: run exit");
+            try
+            {
+                Observations.EndBrowserSession();
+                var writer = _evidenceWriter;
+                _evidenceWriter = null;
+                _evidence.Clear();
+                if (writer != null) { try { await writer.DisposeAsync(); } catch (IOException) { } }
+                if (_signInBefore is { } signInBefore && WindowsSignInMonitor.Compare(signInBefore, WindowsSignInMonitor.Read(), $"the background run of '{workflow.Name}'") is { } signInWarning)
+                    Log?.Invoke("WARNING: " + signInWarning);
+            }
+            finally
+            {
+                _signInBefore = null;
+                try { EndPauseScope(); }
+                finally { Volatile.Write(ref _running, 0); }
+                BrowserCrashGuard.Trace("bg: run exit");
+            }
         }
     }
 
     private Action<string>? _scheduledErrorObserved;
     private async Task RunCoreAsync(Workflow workflow, ReplayOptions options, BackgroundBrowserOptions settings, CancellationToken ct)
+    {
+        try { await RunSessionAsync(workflow, options, settings, ct); }
+        finally
+        {
+            // A closed page or locator can root its entire context and transport.
+            // Release after every repetition, even if startup or reporting failed.
+            // The completed variables and the evidence file span repetitions.
+            DetachPageHandlers();
+            _observer = null; // RunSessionAsync owns the await using scope.
+            _pages.Clear(); _mousePositions.Clear(); _aims.Clear(); _resolvedTargets.Clear();
+            _navigationEpochs.Clear(); _navigationBaselines.Clear();
+            _followingCheckpoint = _checkpointAnchor = null;
+            _variables.Clear(); _vars = null; _executor = null; _model = null;
+            _stepInput = _unexpectedDialog = null;
+            _apiInputValues.Clear(); _trackedApiComments.Clear();
+            _scheduledErrorObserved = null;
+            ReleaseRecovery();
+        }
+    }
+
+    private void DetachPageHandlers()
+    {
+        foreach (var unsubscribe in _unsubscribe.Values)
+        {
+            try { unsubscribe(); }
+            catch (Exception ex) { BrowserCrashGuard.Trace("bg: detach failed " + ex.GetType().Name); }
+        }
+        _unsubscribe.Clear(); _dialogs.Clear(); _popups.Clear(); _downloads.Clear();
+        _armedPopupPages.Clear(); _armedDownloadPages.Clear();
+    }
+
+    private async Task RunSessionAsync(Workflow workflow, ReplayOptions options, BackgroundBrowserOptions settings, CancellationToken ct)
     {
         Recipes.RecipeRunPreparation.Prepare(workflow, options);
         _scheduledErrorObserved = options.ErrorObserved;
@@ -247,7 +282,7 @@ public sealed partial class PlaywrightWorkflowRunner
             using var releasing = new Breadcrumb("bg: releasing observer and context");
             BrowserCrashGuard.Trace("bg: observer attached");
             // This run's own sensitive values (sensitive inputs, runtime variables) are masked wherever they appear.
-            foreach (var secret in _variables.Values.Concat(workflow.Steps.Where(s => s.Sensitive).Select(s => s.Value))) Observations.AddSecret(secret);
+            foreach (var secret in _variables.Values.Concat(workflow.Steps.Where(s => s.Sensitive).Select(s => s.Value))) Observations.AddRunSecret(secret);
             var trace = settings.CaptureTrace && !_privateRun && !settings.ProfileSession;
             if (trace) await context.Tracing.StartAsync(new() { Screenshots = true, Snapshots = true, Sources = false });
             if (settings.CaptureTrace && _privateRun) Log?.Invoke("Trace disabled: this workflow uses API inputs, sensitive inputs or runtime variables.");
@@ -401,7 +436,10 @@ public sealed partial class PlaywrightWorkflowRunner
                             continue;
                         }
                         // Pause/Resume (PlaywrightWorkflowRunner.Pause.cs): the previous step has finished; this one has not begun.
-                        await WaitAtStepBoundaryAsync(step, index + 1, ct);
+                        // The execution plan collapses nests. User-facing numbers refer to the
+                        // saved recipe, even if recovery replaces the workflow before finally.
+                        var sourceNumber = workflow.Steps.IndexOf(step) + 1;
+                        await WaitAtStepBoundaryAsync(step, sourceNumber, ct);
                         CheckDialogs();
                         if (_pages.TryGetValue(step.Context.Page, out var stepPage) && !stepPage.IsClosed) livePage = stepPage;
                         if (step is not { Kind: "navigate", Value: "checkpoint" } && step.Kind != "wait")
@@ -425,6 +463,7 @@ public sealed partial class PlaywrightWorkflowRunner
                         {
                             _stepStage = "target lookup";
                             step = await availableNests.ResolveAsync(workflow, step, (members, token) => ProbeAvailableNestAsync(livePage, members, token), NestChooser, m => Log?.Invoke(m), ct);
+                            if (!ReferenceEquals(steps[index], step)) sourceNumber = workflow.Steps.IndexOf(step) + 1;
                             steps[index] = step;
                             actionIdentity = reportingRecipe?.RevisionId + ":" + step.Id;
                             if (recipes != null && AvailableNestSelection.Applies(workflow, step))
@@ -503,7 +542,7 @@ public sealed partial class PlaywrightWorkflowRunner
                                     RememberAlternatives();
                                     reportingRecipe = continuation.Version;
                                     continuation.Version.Recording.ApplyTo(workflow);
-                                    foreach (var field in workflow.Steps.Where(s => s.Sensitive)) Observations.AddSecret(field.Value);
+                                    foreach (var field in workflow.Steps.Where(s => s.Sensitive)) Observations.AddRunSecret(field.Value);
                                     if (_executor == null) PrepareLogic(workflow, context, () => livePage, settings.ProxyServer, options.Speed);
                                     steps = PlanRecipe();
                                     var nextEntry = workflow.Steps[continuation.Index];
@@ -565,12 +604,14 @@ public sealed partial class PlaywrightWorkflowRunner
                             if (_observer != null && !livePage.IsClosed && !ct.IsCancellationRequested) await _observer.CollectPageErrorsAsync(livePage);
                             Observations.EndAction();
                             var acted = _stepStage is not ("pre-action delay" or "target lookup" or "pointer positioning" or "input preparation");
-                            if (Ledger.Assess(step, index + 1, Observations, acted, actionIdentity) is { } committed)
+                            if (Ledger.Assess(step, sourceNumber, Observations, acted, actionIdentity) is { } committed)
                             {
-                                Log?.Invoke($"  Step {index + 1} {committed.Evidence}: if this run fails later it is not repeated automatically.");
+                                Log?.Invoke($"  Step {sourceNumber} {committed.Evidence}: if this run fails later it is not repeated automatically.");
                                 // A restart must not resume at or before it either (a page load that itself sent the order).
                                 RunCheckpoints.InvalidateBeforeAction(settings.CheckpointFile);
                             }
+                            _resolvedTargets.Clear();
+                            _aims.Clear();
                             _stepInput = null; await SaveEvidenceAsync();
                             BrowserCrashGuard.Trace("bg: step finally done");
                         }
@@ -611,9 +652,7 @@ public sealed partial class PlaywrightWorkflowRunner
                 _apiInputValues.Clear();
                 BrowserCrashGuard.Trace("bg: reported");
                 settings.ReportFinalized?.Invoke();
-                foreach (var unsubscribe in _unsubscribe) unsubscribe();
-                _unsubscribe.Clear(); _dialogs.Clear(); _popups.Clear(); _downloads.Clear();
-                _armedPopupPages.Clear(); _armedDownloadPages.Clear();
+                DetachPageHandlers();
                 _variables.Clear(); _vars = null; _executor = null;
                 if (trace) { try { await context.Tracing.StopAsync(new() { Path = Path.Combine(_artifacts, "trace.zip") }); } catch (PlaywrightException) { } }
                 // Network & Console Intelligence evidence (redacted when recorded; bounded by the hub).
@@ -655,11 +694,17 @@ public sealed partial class PlaywrightWorkflowRunner
     {
         for (var press = 1; ; press++)
         {
-            var token = Guid.NewGuid().ToString("N")[..12];
-            var armed = false;
+            IJSHandle? probe = null;
+            var position = press == 1 ? AimOf(target) : null;
+            if (position != null)
+            {
+                var point = await target.EvaluateAsync<double[]?>(PointerHitPoint.Choose,
+                    new[] { .5, .5, position.X, position.Y });
+                position = point is { Length: 4 } ? new Position { X = (float)point[2], Y = (float)point[3] } : null;
+            }
             try
             {
-                armed = await target.EvaluateAsync<bool>(@"(el, token) => {
+                probe = await target.EvaluateHandleAsync(@"el => {
                     const rec = { el, down: null, up: null, click: null, fired: false };
                     // The event's composed path, not e.target: seen from the document, an event inside a shadow root is
                     // retargeted to its host (judging by e.target failed every click inside shadow DOM).
@@ -669,18 +714,20 @@ public sealed partial class PlaywrightWorkflowRunner
                     document.addEventListener('mouseup', handlers.up, true);
                     document.addEventListener('click', handlers.click, true);
                     rec.off = () => { document.removeEventListener('mousedown', handlers.down, true); document.removeEventListener('mouseup', handlers.up, true); document.removeEventListener('click', handlers.click, true); };
-                    window['__awClick_' + token] = rec; return true; }", token);
+                    return rec; }");
             }
             catch (PlaywrightException) { }
             Interlocked.Increment(ref _pressesDispatched);   // counted before the click (AI Mode's "not pressed" signal)
-            await target.ClickAsync(new() { Delay = _rhythm.PressHold(), Position = press == 1 ? AimOf(target) : null });
-            if (!armed) return;
-            string verdict;
+            string? verdict = null;
             try
             {
-                verdict = await target.EvaluateAsync<string>(@"(current, token) => {
-                    const rec = window['__awClick_' + token]; if (!rec) return 'reached';
-                    rec.off(); delete window['__awClick_' + token];
+                try { await target.ClickAsync(new() { Delay = _rhythm.PressHold(), Position = position }); }
+                catch (System.TimeoutException error) { throw new ClickTimeoutException(error); }
+                if (probe == null) return;
+                try
+                {
+                    verdict = await target.EvaluateAsync<string>(@"(current, rec) => {
+                    rec.off();
                     // A path is on the target when it passes through the pressed element or the one now matching the target.
                     const onTarget = path => Array.isArray(path) && (path.includes(rec.el) || path.includes(current));
                     if (rec.fired && onTarget(rec.click)) return 'reached';
@@ -688,9 +735,21 @@ public sealed partial class PlaywrightWorkflowRunner
                     if (rec.down && rec.up && !rec.up.includes(rec.down[0]) && !rec.el.isConnected) return 'swapped';
                     // Pressed on the target, released elsewhere while the target is still there: the page moved it.
                     if (rec.down && rec.up && !onTarget(rec.up) && rec.el.isConnected) return 'stray';
-                    return 'acted'; }", token, new() { Timeout = 1500 });
+                    return 'acted'; }", probe, new() { Timeout = 1500 });
+                }
+                catch (Exception ex) when (ex is PlaywrightException or System.TimeoutException) { return; }
             }
-            catch (Exception ex) when (ex is PlaywrightException or System.TimeoutException) { return; }   // navigated, or the target is gone: the click had its effect
+            finally
+            {
+                // On timeout or removal, the old locator may no longer resolve. The handle
+                // still owns the event listeners in the original document, even in a frame.
+                if (probe != null)
+                {
+                    if (verdict == null)
+                        try { await probe.EvaluateAsync("rec => rec.off()"); } catch (PlaywrightException) { }
+                    try { await probe.DisposeAsync(); } catch (PlaywrightException) { }
+                }
+            }
             if (verdict is "reached" or "acted") return;
             if (Observations.RequestsFor(step.Id).FirstOrDefault(ActionSafety.IsStateChanging) is { } sent)
             {
@@ -717,8 +776,28 @@ public sealed partial class PlaywrightWorkflowRunner
         if (_evidenceWriter?.Path != path) { _ = _evidenceWriter?.DisposeAsync().AsTask(); _evidenceWriter = new EvidenceWriter(path); }
         return _evidenceWriter.SaveAsync(_evidence);
     }
+    // Driver call logs can contain page content, selectors, typed values and URLs.
+    // Only propagate a fixed description, never the raw driver message.
+    private sealed class ClickTimeoutException(System.TimeoutException error)
+        : System.TimeoutException("Click timed out. " + Describe(error.Message) + " Check the page before retrying.", error)
+    {
+        private static string Describe(string message)
+        {
+            foreach (var line in message.Split('\n').Reverse())
+            {
+                if (line.Contains("intercepts pointer events", StringComparison.OrdinalIgnoreCase)) return "Another element intercepted the pointer.";
+                if (line.Contains("element is not stable", StringComparison.OrdinalIgnoreCase)) return "The target did not stay still.";
+                if (line.Contains("element is not enabled", StringComparison.OrdinalIgnoreCase)) return "The target was disabled.";
+                if (line.Contains("element is not visible", StringComparison.OrdinalIgnoreCase)) return "The target was hidden.";
+                if (line.Contains("element was detached", StringComparison.OrdinalIgnoreCase)) return "The target was removed or replaced.";
+                if (line.Contains("waiting for scheduled navigations", StringComparison.OrdinalIgnoreCase)) return "The click was sent but navigation did not finish.";
+            }
+            return "The browser could not confirm the click.";
+        }
+    }
     private static string SafeFailure(Exception ex) => ex switch
     {
+        ClickTimeoutException e => e.Message,
         System.TimeoutException e when e.Message.StartsWith("API input", StringComparison.Ordinal) || e.Message.StartsWith("Expected response", StringComparison.Ordinal)
             || e.Message.StartsWith("Navigation checkpoint failed:", StringComparison.Ordinal)
             || e.Message.StartsWith("Target unavailable:", StringComparison.Ordinal) || e.Message.StartsWith("Required outcome", StringComparison.Ordinal) => e.Message,
@@ -744,11 +823,8 @@ public sealed partial class PlaywrightWorkflowRunner
         var alias = () => _pages.FirstOrDefault(kv => ReferenceEquals(kv.Value, page)).Key ?? "popup";
         EventHandler<IFrame> navigated = (_, frame) => { if (frame == page.MainFrame) { _navigationEpochs[page] = _navigationEpochs.GetValueOrDefault(page) + 1; Observations.Mark("background", "navigation", frame.Url, "", alias()); } };
         EventHandler<IDownload> downloaded = (_, download) => Observations.Mark("background", "download", download.SuggestedFilename, "started", alias());
-        page.Download += downloaded; _unsubscribe.Add(() => page.Download -= downloaded);
         EventHandler<IPage> popup = (_, opened) => Observations.Mark("background", "page", "popup opened", "", alias());
-        page.Popup += popup; _unsubscribe.Add(() => page.Popup -= popup);
-        page.FrameNavigated += navigated; _unsubscribe.Add(() => page.FrameNavigated -= navigated);
-        page.Dialog += async (_, dialog) =>
+        EventHandler<IDialog> dialogHandler = async (_, dialog) =>
         {
             try
             {
@@ -758,6 +834,24 @@ public sealed partial class PlaywrightWorkflowRunner
             }
             catch { _unexpectedDialog = "Browser dialog could not be handled."; }
         };
+        void Closed(object? sender, IPage closed)
+        {
+            if (_unsubscribe.TryRemove(page, out var detach)) detach();
+        }
+        if (!_unsubscribe.TryAdd(page, () =>
+        {
+            page.Close -= Closed;
+            page.Download -= downloaded;
+            page.Popup -= popup;
+            page.FrameNavigated -= navigated;
+            page.Dialog -= dialogHandler;
+        })) return;
+        page.Download += downloaded;
+        page.Popup += popup;
+        page.FrameNavigated += navigated;
+        page.Dialog += dialogHandler;
+        page.Close += Closed;
+        if (page.IsClosed) Closed(null, page);
     }
 
     private async Task ExecuteAsync(WorkflowStep step, ApiValueProvider api, CancellationToken ct, double speed = 1)
@@ -786,7 +880,12 @@ public sealed partial class PlaywrightWorkflowRunner
         {
             if (step.Value == "main") throw new InvalidOperationException("Keep the main page open for this run.");
             if (!_pages.Remove(step.Value, out var tab)) throw new InvalidOperationException("Unknown page alias.");
-            await tab.CloseAsync(); return;
+            await tab.CloseAsync();
+            _mousePositions.Remove(tab);
+            _navigationEpochs.Remove(tab);
+            _navigationBaselines.Remove(tab);
+            _dialogs.Remove(tab);
+            return;
         }
         if (step.Kind == "expectPopup")
         {
@@ -794,12 +893,14 @@ public sealed partial class PlaywrightWorkflowRunner
             if (!_armedPopupPages.Add(page)) throw new InvalidOperationException("Only one popup can be armed on a page. Wait for it before arming another.");
             var signal = new TaskCompletionSource<IPage>(TaskCreationOptions.RunContinuationsAsynchronously);
             EventHandler<IPage>? handler = null; handler = (_, popup) => { page.Popup -= handler; _armedPopupPages.Remove(page); RegisterPage(popup); signal.TrySetResult(popup); };
-            page.Popup += handler; _unsubscribe.Add(() => page.Popup -= handler); _popups.Add(step.Value, signal); return;
+            _unsubscribe[signal] = () => page.Popup -= handler;
+            page.Popup += handler; _popups.Add(step.Value, signal); return;
         }
         if (step.Kind == "waitPopup")
         {
             if (!_popups.TryGetValue(step.Value, out var pending)) throw new InvalidOperationException("Add expectPopup before the action that opens the popup.");
             var popup = await pending.Task.WaitAsync(TimeSpan.FromMilliseconds(timeout), ct);
+            _unsubscribe.TryRemove(pending, out _);
             _popups.Remove(step.Value); _pages.Add(step.Value, popup);
             await popup.WaitForLoadStateAsync(LoadState.DOMContentLoaded, new() { Timeout = timeout }); return;
         }
@@ -812,13 +913,15 @@ public sealed partial class PlaywrightWorkflowRunner
             if (!_armedDownloadPages.Add(page)) throw new InvalidOperationException("Only one download can be armed on a page. Wait for it before arming another.");
             var signal = new TaskCompletionSource<IDownload>(TaskCreationOptions.RunContinuationsAsynchronously);
             EventHandler<IDownload>? handler = null; handler = (_, download) => { page.Download -= handler; _armedDownloadPages.Remove(page); signal.TrySetResult(download); };
-            page.Download += handler; _unsubscribe.Add(() => page.Download -= handler); _downloads.Add(path, signal); return;
+            _unsubscribe[signal] = () => page.Download -= handler;
+            page.Download += handler; _downloads.Add(path, signal); return;
         }
         if (step.Kind == "waitDownload")
         {
             var path = AbsoluteFile(Resolve(step.Value));
             if (!_downloads.TryGetValue(path, out var pending)) throw new InvalidOperationException("Arm the download before clicking its link.");
             var download = await pending.Task.WaitAsync(TimeSpan.FromMilliseconds(timeout), ct);
+            _unsubscribe.TryRemove(pending, out _);
             if (File.Exists(path)) throw new InvalidOperationException("Download destination already exists. Choose a new path to avoid overwriting it.");
             Directory.CreateDirectory(Path.GetDirectoryName(path)!);
             // Save to an app-created temporary path, then commit without overwriting another run's file.

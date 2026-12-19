@@ -147,17 +147,31 @@ public partial class MainWindow
                 var fill = IndexOf(s => s is { Kind: "fill", Value: "abc" }); var click = IndexOf(s => s.Kind == "click" && s.Label.Contains("Next page")); var nav = IndexOf(s => s.Kind == "navigate");
                 return (fill >= 0 && fill < click && click < nav && !Lost(), Describe() + " · " + Diagnostics());
             });
+            var crossRounds = int.TryParse(Environment.GetEnvironmentVariable("AW_CROSS_SITE_ROUNDS"), out var requested)
+                ? Math.Clamp(requested, 1, 2000) : 1;
+            using var host = Process.GetCurrentProcess();
             foreach (var cross in new[] { false, true })
+            for (var round = 1; round <= (cross ? crossRounds : 1); round++)
                 await Scenario($"Typing then a navigation the page makes itself ({(cross ? "to another site: a new browser process" : "same site")}): the typing is recorded before the page change", async () =>
                 {
                     await Open("form");
                     await Click("#q");
                     await Type("zebra");
-                    await Js($"location.href = {JsonSerializer.Serialize((cross ? site.CrossUrl : site.Url) + "next")}");
+                    // Sample the fixture in the same command as the navigation. A separate command
+                    // or flushing the recorder here would change the event ordering under test.
+                    var state = await Js("(() => { const q = document.getElementById('q'); const state = " +
+                        "{hits:window.fixtureHits,focused:document.activeElement === q,typed:q.value === 'zebra',recording:window.__autoweaver?.state().recording};" +
+                        "location.href = " + JsonSerializer.Serialize((cross ? site.CrossUrl : site.Url) + "next") + ";return state;})()");
                     await Until(() => steps.Any(s => s is { Kind: "navigate", Value: "checkpoint" }), 10);
                     await Finish();
                     var fill = IndexOf(s => s is { Kind: "fill", Value: "zebra" }); var nav = IndexOf(s => s.Kind == "navigate");
-                    return (fill >= 0 && nav > fill && !Lost(), Describe() + " · " + Diagnostics());
+                    if (cross && crossRounds > 1 && (round == 1 || round % 25 == 0 || round == crossRounds))
+                    {
+                        host.Refresh();
+                        Info($"round={round} private={host.PrivateMemorySize64 / 1048576d:0.0} managed={GC.GetTotalMemory(false) / 1048576d:0.0} handles={host.HandleCount}");
+                    }
+                    return (steps.Count == 3 && steps[0].Kind == "click" && fill == 1 && nav == 2 && !Lost(),
+                        Describe() + " · " + Diagnostics() + " · " + state);
                 });
             await Scenario("A button that removes itself when pressed: the click is recorded on that button", async () =>
             {
@@ -167,6 +181,15 @@ public partial class MainWindow
                 var gone = await Js("!document.getElementById('vanish')");
                 var click = steps.FirstOrDefault(s => s.Kind == "click");
                 return (gone == "true" && steps.Count == 1 && click != null && (click.Selector.Contains("vanish") || click.Selector.Contains("Vanish")) && click.Hints?.Text == "Vanish", Describe() + " · " + Diagnostics());
+            });
+            await Scenario("Immediate stop on release records a removed button exactly once, before the fallback timer", async () =>
+            {
+                await Open("form");
+                // Force the ordering that a fast Stop or a suspended renderer can produce.
+                await Js("window.addEventListener('pointerup', () => { window.__autoweaver.flush(); window.__autoweaver.setRecording(false); }, { capture:true, once:true })");
+                await Click("#vanish");
+                await Finish();
+                return (steps.Count == 1 && steps[0].Kind == "click" && steps[0].Hints?.Text == "Vanish" && !Lost(), Describe() + " · " + Diagnostics());
             });
             await Scenario("Page handlers that stop events on the window (a click, Control+K): both are still recorded", async () =>
             {
@@ -392,6 +415,99 @@ public partial class MainWindow
             });
             engine.StepRecorded -= OnRecorded;
             engine.RecordingProblem -= OnProblem;
+            await Scenario("Download popup opening during cancellation is released", async () =>
+            {
+                if (!TestIsolation.Active || !JobReporting.Suppressed) throw new InvalidOperationException("Isolated checks only.");
+                await engine.NavigateAsync(site.Url + "form");
+                var root = Path.Combine(TestIsolation.Root!, "downloads");
+                var workflow = new Workflow { Name = "Popup fixture", StartUrl = site.Url + "form", Steps = new()
+                    { new() { Kind = "downloadFile", Label = "Popup", Selector = "#pop", TimeoutMs = 5000, DelayMs = 0,
+                        Download = new() { Folder = root, FileName = "fixture_{counter}.{ext}", AllowedExtensions = { "csv" } } } } };
+                using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(12));
+                var created = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                var resume = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                engine.PopupCreatedForChecks = () => { created.TrySetResult(); return resume.Task.WaitAsync(TimeSpan.FromSeconds(10)); };
+                var cancelled = false;
+                try
+                {
+                    var run = engine.ReplayAsync(workflow, new() { UseWindowsCursor = false }, stop.Token);
+                    if (await Task.WhenAny(created.Task, run) == created.Task)
+                    {
+                        stop.Cancel();
+                        // Do not wait for the entire run with a pending WebView2 deferral.
+                        // The final script on the opener can itself wait for that deferral.
+                        await Until(() => !engine.DownloadArmedForChecks, 3);
+                        resume.TrySetResult();
+                    }
+                    try { await run.WaitAsync(TimeSpan.FromSeconds(20)); } catch (OperationCanceledException) { cancelled = true; }
+                }
+                finally { resume.TrySetResult(); engine.PopupCreatedForChecks = null; }
+                await Until(() => engine.DownloadPopupCount == 0, 5);
+                return (created.Task.IsCompleted && cancelled && !engine.IsRunning && engine.DownloadPopupCount == 0,
+                    $"created={created.Task.IsCompleted} cancelled={cancelled} popup resources={engine.DownloadPopupCount}");
+            });
+            await Scenario("Download popup saves one file and detaches its observer", async () =>
+            {
+                if (!TestIsolation.Active || !JobReporting.Suppressed) throw new InvalidOperationException("Isolated checks only.");
+                var url = site.Url + "download";
+                await engine.NavigateAsync(url);
+                var root = Path.Combine(TestIsolation.Root!, "popup-" + Guid.NewGuid().ToString("N"));
+                var flow = new Workflow { Name = "Popup download", StartUrl = url, Steps = new()
+                    { new() { Kind = "downloadFile", Label = "Download", Selector = "#file", TimeoutMs = 5000, DelayMs = 0,
+                        Download = new() { Folder = root, FileName = "fixture_{counter}.{ext}", AllowedExtensions = { "csv" } } } } };
+                using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+                await engine.ReplayAsync(flow, new() { UseWindowsCursor = false }, stop.Token);
+                var files = Directory.GetFiles(root, "*.csv");
+                return (files.Length == 1 && File.ReadAllText(files[0]) == "a,b" && engine.DownloadPopupCount == 0,
+                    $"files={files.Length} popup resources={engine.DownloadPopupCount}");
+            });
+            await Scenario("Completed Studio runs release playback callbacks but keep step history", async () =>
+            {
+                async Task<WeakReference> Complete()
+                {
+                    var flow = new Workflow { Name = "Lifetime fixture", StartUrl = site.Url + "form",
+                        Steps = new() { new() { Kind = "wait", Label = "Wait", DelayMs = 100 } } };
+                    var options = new ReplayOptions { UseWindowsCursor = false };
+                    var reference = new WeakReference(options);
+                    await engine.ReplayAsync(flow, options, CancellationToken.None);
+                    return reference;
+                }
+                var previous = await Complete();
+                await Task.Delay(80);
+                GC.Collect(); GC.WaitForPendingFinalizers(); GC.Collect();
+                var kept = engine.LastRunQueue?.History.Any(e => e.State == StepRunState.Completed) == true;
+                return (!previous.IsAlive && kept, $"retained options={previous.IsAlive} history={kept}");
+            });
+            await Scenario("Studio startup callback fault does not leave an active run", async () =>
+            {
+                var hit = false;
+                void FailStart(bool active) { if (active) { hit = true; throw new IOException("Startup fixture"); } }
+                engine.RunStateChanged += FailStart;
+                try
+                {
+                    await engine.ReplayAsync(new Workflow { Name = "Startup fixture", StartUrl = site.Url + "form",
+                        Steps = new() { new() { Kind = "wait", Label = "Wait", DelayMs = 100 } } },
+                        new() { UseWindowsCursor = false, Variables = new() { ["fixture"] = "test-session-value" } }, CancellationToken.None);
+                }
+                catch (IOException) when (hit) { }
+                finally { engine.RunStateChanged -= FailStart; }
+                return (hit && !engine.IsRunning && !engine.IsPaused, $"observed={hit} running={engine.IsRunning}");
+            });
+            await Scenario("Studio release removes session masks and detached browser callbacks", async () =>
+            {
+                var hub = engine.Observations;
+                hub.AddSecret("persistent-fixture");
+                hub.AddRunSecret("test-session-value");
+                var before = hub.MaskText("test-session-value") != "test-session-value";
+                await window.StopStudioBrowserAsync();
+                var late = new Services.Observation.ObservationHub();
+                var refused = false;
+                try { await using var observer = await Services.Observation.WebView2Observer.AttachAsync(core, late, false); }
+                catch (Exception) { refused = true; }
+                return (before && hub.BodyReader == null && hub.MaskText("test-session-value") == "test-session-value"
+                    && hub.MaskText("persistent-fixture") != "persistent-fixture" && refused && late.BodyReader == null,
+                    $"masked before={before} detached={hub.BodyReader == null} stale reader absent={refused && late.BodyReader == null}");
+            });
         }
         catch (Exception ex) { Result("Recorder capture checks could not complete", false, ex.GetType().Name + ": " + ex.Message); }
         finally { window.Close(); }
@@ -433,8 +549,14 @@ internal sealed class RecorderFixtureSite : IAsyncDisposable
             var head = new StringBuilder(); var b = new byte[1];
             while (!head.ToString().EndsWith("\r\n\r\n")) { if (await stream.ReadAsync(b, _stop.Token) == 0) return; head.Append((char)b[0]); }
             var path = head.ToString().Split("\r\n")[0].Split(' ')[1].Split('?')[0];
+            if (path == "/fixture.csv")
+            {
+                await stream.WriteAsync("HTTP/1.1 200 OK\r\nContent-Type: text/csv\r\nContent-Disposition: attachment; filename=fixture.csv\r\nContent-Length: 3\r\nConnection: close\r\n\r\na,b"u8.ToArray(), _stop.Token);
+                return;
+            }
             var html = path switch
             {
+                "/download" => "<!doctype html><body><a id='file' target='_blank' href='/fixture.csv'>Download</a></body>",
                 "/form" => Form,
                 "/frame" => "<!doctype html><html><body style='margin:4px'><input id='finput' aria-label='Frame field'> <button id='fbtn'>Frame button</button></body></html>",
                 "/big" => Big(),
@@ -473,6 +595,10 @@ internal sealed class RecorderFixtureSite : IAsyncDisposable
         <div class="row" id="same"><span>same</span> <span>same</span></div>
         <iframe id="inner" src="/frame" style="width:400px;height:60px"></iframe>
         <script>
+          window.fixtureHits = [];
+          for (const kind of ['pointerdown','pointerup','click','input']) window.addEventListener(kind, e => {
+            if (window.fixtureHits.length < 10) window.fixtureHits.push(kind + ':' + (e.target.id || e.target.tagName));
+          }, true);
           document.getElementById('vanish').addEventListener('mousedown', e => e.currentTarget.remove());
           window.addEventListener('click', e => { if (e.target.id === 'guarded') { e.stopImmediatePropagation(); window.guardedClicks = (window.guardedClicks || 0) + 1; } }, true);
           window.addEventListener('keydown', e => { if (e.ctrlKey && e.key === 'k') { e.stopImmediatePropagation(); e.preventDefault(); window.palette = true; } }, true);

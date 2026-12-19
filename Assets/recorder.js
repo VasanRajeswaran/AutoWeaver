@@ -821,7 +821,7 @@
     flushFill(); flushScroll(); emit(pending.step);
   }
 
-  function flush() { flushMultilineEnter(); flushFill(); flushScroll(); }
+  function flush() { flushMultilineEnter(); flushFill(); flushScroll(); flushDetachedPress(); }
 
   // Buffered actions across documents (0.20.0). Typing in a frame and then clicking in the page (or the reverse) must
   // record the typing first: before any action, and before the host records a step of its own, every same-origin
@@ -829,7 +829,8 @@
   const absoluteNow = () => performance.timeOrigin + performance.now();
   let pendingFillAt = 0, pendingScrollAt = 0, pendingScrollTarget = null;
   function pendingSince() {
-    return Math.min(pendingMultilineEnter ? pendingMultilineEnter.at : Infinity, pendingFill ? pendingFillAt : Infinity, pendingScroll ? pendingScrollAt : Infinity);
+    return Math.min(pendingMultilineEnter ? pendingMultilineEnter.at : Infinity, pendingFill ? pendingFillAt : Infinity,
+      pendingScroll ? pendingScrollAt : Infinity, hasDetachedPress() ? press.upAt : Infinity);
   }
   function flushAll() {
     if (!isTop) {
@@ -924,11 +925,16 @@
     else hideInspector();
   }
 
+  // DOM readiness can precede the renderer's first hit-testable frame. Arm the
+  // recorder immediately but only announce readiness after a rendering turn.
+  let recordingFrameReady = false;
   function setRecording(value) {
     if (isTop) eachFrame(aw => aw.setRecording(!!value));
     if (recording === !!value) return;
     if (!value) flush();
     recording = !!value;
+    if (recording && isTop && !recordingFrameReady)
+      requestAnimationFrame(() => requestAnimationFrame(() => { recordingFrameReady = true; }));
     recordingNest = "";
     questionContext = null;
     apiContextElement = null;
@@ -1323,6 +1329,17 @@
   // a button the page replaces while it is pressed): the click is recorded as what was pressed, and is not lost when
   // the page removed it so that no click follows. A press that moves a draggable thing is a drag, not a click.
   let press = null, lastClick = null, dragSource = null;
+  // Stopping, navigating or pressing another control can beat the zero-delay
+  // fallback. Include the completed release in the host's flush sequence.
+  function hasDetachedPress() {
+    return recording && !inspecting && press?.upAt && !press.clicked && !press.dragged && press.selector && !press.element.isConnected;
+  }
+  function flushDetachedPress() {
+    if (!hasDetachedPress()) return;
+    const p = press;
+    press = null;
+    emitClick(p, { clientX: p.x, clientY: p.y, detail: 1 });
+  }
   const dragMarked = '[role="slider"],[draggable="true"],canvas,[aria-grabbed],[aria-roledescription*="drag" i],[data-rbd-drag-handle-draggable-id],.ui-draggable,.ui-sortable-handle,.ui-slider-handle';
   const grabCursor = /^(?:grab|grabbing|move|all-scroll|[a-z]{1,4}-resize)$/;
   function describe(element) {
@@ -1397,8 +1414,15 @@
   window.addEventListener('pointerup', guard('pointerup', event => {
     dragGesture = null;
     const p = press;
-    if (!recording || inspecting || !event.isTrusted || !p || event.button !== 0) return;
-    p.upAt = performance.now();
+    if (!recording || inspecting || !event.isTrusted || event.button !== 0) return;
+    if (!p) {
+      // A release can also arrive from another frame. Never turn it into a
+      // synthetic click. Tell the user why an expected interaction may be absent.
+      if (event.pointerType === 'mouse' && eventTarget(event)?.matches?.('input,textarea,button,select,a[href],[contenteditable=true]'))
+        diagnose('dropped', 'pointerup', 'The page received a mouse release without a press. Check that the intended action was recorded.');
+      return;
+    }
+    p.upAt = absoluteNow();
     if (p.type !== 'touch' && !p.scrolled && !p.dragged && p.selector && Math.hypot(event.clientX - p.x, event.clientY - p.y) > 12 && looksDraggable(p)
         && !(getSelection?.()?.isCollapsed === false && String(getSelection()).trim())) {
       // A drag (a sortable list, a slider, a canvas): a replayable drag step onto what is under the pointer at release,
@@ -1414,9 +1438,9 @@
     }
     // No click follows when the page removed what was pressed: the press is recorded as the click it was.
     setTimeout(guard('pointerup', () => {
-      if (press !== p || p.clicked || p.dragged || !recording || inspecting || p.element.isConnected || !p.selector) return;
-      press = null;
-      emitClick(p, { clientX: p.x, clientY: p.y, detail: 1 });
+      if (press !== p) return;
+      flushDetachedPress();
+      p.upAt = 0; // Later DOM changes do not turn a missed release into a click.
     }), 0);
   }), true);
   window.addEventListener('pointercancel', () => { dragGesture = null; }, true);
@@ -1834,7 +1858,7 @@
     if (!now || now.el !== q.group || now.name !== q.original) return null;
     return { id: q.id, original: q.original, pattern: q.pattern, url: pageUrl() };
   }
-  window.__autoweaver = Object.freeze({ setRecordingNest, questionContextInfo, rectOf, findTarget, listScroller: hints => targets ? targets.listScroller(hints) : '', boxOf, readTarget, probe, targetScroll, targetStructure, setRecording, flush: flushAll, flushLocal: flush, pendingSince, recorderStats: () => JSON.parse(JSON.stringify(recorderStats)), setInspecting, resolve, read, verify, apiField, chooseSelector, candidatesFor, scrollInfo, setScroll, smoothIntoView, smoothScrollTo, smoothState, smoothCancel, selectInfo, focus, isFocused, apiContextTarget, takeApiContextTarget, pointer, hidePointer: () => { if (overlay) overlay.pointer.style.display = 'none'; }, selectorFor, armClick, disarmClick, clickState, state: () => ({ recording, inspecting }) });
+  window.__autoweaver = Object.freeze({ setRecordingNest, questionContextInfo, rectOf, findTarget, listScroller: hints => targets ? targets.listScroller(hints) : '', boxOf, readTarget, probe, targetScroll, targetStructure, setRecording, flush: flushAll, flushLocal: flush, pendingSince, recorderStats: () => JSON.parse(JSON.stringify(recorderStats)), setInspecting, resolve, read, verify, apiField, chooseSelector, candidatesFor, scrollInfo, setScroll, smoothIntoView, smoothScrollTo, smoothState, smoothCancel, selectInfo, focus, isFocused, apiContextTarget, takeApiContextTarget, pointer, hidePointer: () => { if (overlay) overlay.pointer.style.display = 'none'; }, selectorFor, armClick, disarmClick, clickState, state: () => ({ recording, inspecting, recordingFrameReady }) });
   // A frame that loads while recording or inspecting is on joins in.
   if (!isTop) { try { const s = window.top.__autoweaver?.state?.(); if (s?.recording) setRecording(true); if (s?.inspecting) setInspecting(true); } catch (_) { } }
 })();

@@ -245,6 +245,7 @@ public partial class App : Application
         { new Services.BackgroundWorkerClient().StopWorker(); Shutdown(0); return; }
         if (e.Args.Contains("--background-worker"))
         {
+            Services.PlaywrightSession.ConfigureWorkerMemory();
             ShutdownMode = ShutdownMode.OnExplicitShutdown;
             var rootIndex = Array.IndexOf(e.Args, "--background-worker-root");
             var root = rootIndex >= 0 && rootIndex + 1 < e.Args.Length ? e.Args[rootIndex + 1] : null;
@@ -403,6 +404,14 @@ public partial class App : Application
             ShutdownMode = ShutdownMode.OnExplicitShutdown;
             var file = System.IO.Path.Combine(AppContext.BaseDirectory, "recipe-catalog-memory-check.txt");
             try { Services.WorkflowDatabase.CheckCatalogMemory(file); Shutdown(0); }
+            catch (Exception ex) { System.IO.File.AppendAllText(file, "ERROR " + ex + "\n"); Shutdown(1); }
+            return;
+        }
+        if (e.Args.Contains("--runner-lifetime-check"))
+        {
+            ShutdownMode = ShutdownMode.OnExplicitShutdown;
+            var file = System.IO.Path.Combine(AppContext.BaseDirectory, "runner-lifetime-check.txt");
+            try { await Services.PlaywrightWorkflowRunner.CheckLifetimeAsync(file); Shutdown(0); }
             catch (Exception ex) { System.IO.File.AppendAllText(file, "ERROR " + ex + "\n"); Shutdown(1); }
             return;
         }

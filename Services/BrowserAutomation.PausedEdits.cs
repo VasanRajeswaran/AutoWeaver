@@ -59,7 +59,7 @@ public sealed partial class BrowserAutomation
         {
             if (!WorkflowVariables.IsValidName(name) || name.Contains('.')) throw new InvalidOperationException($"'{name}' is not a valid variable name.");
             _options.Variables[name] = value;
-            Observations.AddSecret(value);
+            Observations.AddRunSecret(value);
             _vars?.Protect(name);
         }
     }
@@ -87,7 +87,7 @@ public sealed partial class BrowserAutomation
         // repair bar, a step boundary). The Studio also copies on Resume; copying twice changes nothing.
         if (LiveEdits is { } source && source.Version != _appliedEditVersion) source.CopyInto(workflow);
         _naturalScrolling = workflow.NaturalScrolling;
-        foreach (var step in workflow.Steps.Where(s => s.Enabled && s.Sensitive && s.Value.Length > 0)) Observations.AddSecret(step.Value);
+        foreach (var step in workflow.Steps.Where(s => s.Enabled && s.Sensitive && s.Value.Length > 0)) Observations.AddRunSecret(step.Value);
         foreach (var (nest, pick, members) in queue.ChooseNestsMadeWhilePaused())
         {
             foreach (var member in members) if (!ReferenceEquals(member, pick)) member.Status = "Not chosen this run";

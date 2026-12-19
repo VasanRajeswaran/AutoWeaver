@@ -108,6 +108,7 @@ public partial class MainWindow
         }finally{if(window.IsLoaded)window.Close();}
         }
         if(only!="Studio"){
+            PlaywrightSession.ConfigureWorkerMemory();
             using var playwright=await Playwright.CreateAsync();var executable=Environment.GetEnvironmentVariable("AW_ENGINE_BROWSER");
             if(string.IsNullOrWhiteSpace(executable)||!File.Exists(executable))throw new InvalidOperationException("AW_ENGINE_BROWSER required");
             var profile = new TemporaryBrowserProfile();

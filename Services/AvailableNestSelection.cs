@@ -56,6 +56,9 @@ internal sealed class AvailableNestSelection
             return members.FirstOrDefault(s => s.Id == pinned) ?? throw new AvailableNestUnavailableException("The nest's selected option was removed or disabled. A retry cannot silently choose another answer.");
         if (members.Length == 0) throw new AvailableNestUnavailableException("This nest has no enabled options. No answer was entered.");
         var watch = Stopwatch.StartNew(); var stable = Stopwatch.StartNew(); string previous = "";
+        var completeProbes = 0;
+        var mostMatched = 0;
+        var mostEnabled = 0;
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
         timeout.CancelAfter(Math.Clamp(members.Max(s => s.TimeoutMs), 1500, 30000));
         log?.Invoke($"Nest '{nest.Name}': checking {members.Length} recorded options on the current question; values redacted.");
@@ -67,6 +70,12 @@ internal sealed class AvailableNestSelection
                 var results = await probe(members, timeout.Token);
                 if (results.Any(r => r.Status == "ambiguous")) throw new TargetAmbiguousException("Available-option nest is ambiguous: a recorded answer or question identifies multiple targets. No option was chosen.");
                 var available = results.Length == members.Length ? results.Select((r, i) => (r, i)).Where(x => x.r.Status == "unique" && x.r.Enabled).ToArray() : [];
+                if (results.Length == members.Length)
+                {
+                    completeProbes++;
+                    mostMatched = Math.Max(mostMatched, results.Count(r => r.Status == "unique"));
+                    mostEnabled = Math.Max(mostEnabled, available.Length);
+                }
                 if (available.Select(x => x.r.Selector).Distinct(StringComparer.Ordinal).Count() != available.Length)
                     throw new TargetAmbiguousException("Multiple recorded options resolve to the same target. No option was chosen.");
                 var signature = string.Join("|", results.Select(r => r.Status + ":" + r.Enabled + ":" + r.Selector));
@@ -88,7 +97,16 @@ internal sealed class AvailableNestSelection
                 await Task.Delay(250, timeout.Token);
             }
         }
-        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
-        { throw new AvailableNestUnavailableException("No stable, enabled recorded option matched this nest's question within its timeout. No answer was entered."); }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested && timeout.IsCancellationRequested)
+        {
+            // A missing page, a disabled choice and a changing DOM need different repairs.
+            // Report counts only. The recorded question and answers may contain private data.
+            var detail = completeProbes == 0 ? "The page or frame never returned a complete set of results."
+                : mostMatched == 0 ? $"None of the {members.Length} recorded options matched this question. Check for a different page or a missing side recipe."
+                : mostEnabled == 0 ? "Matching options were disabled throughout the check."
+                : "Enabled options appeared but did not stay stable long enough to select.";
+            log?.Invoke($"Nest timeout after {completeProbes} complete checks. Peak matches {mostMatched}/{members.Length}, peak enabled {mostEnabled}/{members.Length}.");
+            throw new AvailableNestUnavailableException($"Nest timeout. {detail} No answer was entered.");
+        }
     }
 }

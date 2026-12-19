@@ -277,6 +277,33 @@ public partial class MainWindow
 
     internal static async Task CheckShutdownAsync()
     {
+        if (!TestIsolation.Active) throw new InvalidOperationException("Isolated check only.");
+        // Keep the lookup separate from the process we own. Closing the helper
+        // here reproduces the race between GetProcessById and SafeHandle.
+        using (var helper = Process.Start(new ProcessStartInfo(Environment.ProcessPath!, "--owned-helper-check")
+               { UseShellExecute = false, CreateNoWindow = true })!)
+        {
+            using var lookup = Process.GetProcessById(helper.Id);
+            using var other = Process.GetProcessById(helper.Id);
+            var started = new DateTimeOffset(helper.StartTime);
+            var reused = BackgroundWorkerClient.MatchesWorker(other, started.AddSeconds(-1));
+            helper.Kill();
+            await helper.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(10));
+            if (reused || BackgroundWorkerClient.MatchesWorker(lookup, started))
+                throw new InvalidOperationException("A stale or exited process matched the worker.");
+        }
+        var queue = new BackgroundJobStore(System.IO.Path.Combine(TestIsolation.Root!, "exit-race"));
+        var client = new BackgroundWorkerClient(queue.RootDirectory);
+        Task stop;
+        using (queue.TryAcquireWorkerLease() ?? throw new InvalidOperationException("Worker test lease unavailable."))
+        {
+            stop = client.StopWorkerAndWaitAsync();
+            await Task.Delay(200);
+            if (stop.IsCompleted) throw new InvalidOperationException("Shutdown ignored a worker still holding its lease.");
+        }
+        await stop.WaitAsync(TimeSpan.FromSeconds(5));
+        await client.StopWorkerAndWaitAsync();
+        if (!client.GetStatus().StopRequested) throw new InvalidOperationException("Repeated stop lost the persisted stop request.");
         var window = new MainWindow { RunSelfTestOnLoad = true, UiPreviewMode = true,
             ShowActivated = false, ShowInTaskbar = false, WindowStartupLocation = WindowStartupLocation.Manual,
             Left = -20000, Top = -20000 };

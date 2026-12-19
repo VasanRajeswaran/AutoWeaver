@@ -74,43 +74,49 @@ public sealed class BackgroundWorkerClient
         using var process = Process.Start(info) ?? throw new InvalidOperationException("The background worker could not start.");
     }
     public void StopWorker() => _store.RequestStop();
+    internal static bool MatchesWorker(Process candidate, DateTimeOffset started)
+    {
+        try
+        {
+            // A PID lookup alone doesn't keep the process alive. Pin the handle
+            // before checking identity so a reused PID cannot be terminated.
+            _ = candidate.SafeHandle;
+            return !candidate.HasExited && candidate.StartTime.ToUniversalTime() == started.UtcDateTime
+                && candidate.ProcessName.Equals("AutoWeaver", StringComparison.OrdinalIgnoreCase);
+        }
+        catch (InvalidOperationException) { return false; } // Exited between lookup and handle acquisition.
+        catch (System.ComponentModel.Win32Exception ex) when (ex.NativeErrorCode == 87) { return false; } // PID no longer exists.
+    }
+
     public async Task StopWorkerAndWaitAsync()
     {
         _store.RequestStop();
-        var deadline = DateTime.UtcNow.AddSeconds(25);
+        var elapsed = Stopwatch.StartNew();
         while (true)
         {
             var status = _store.GetStatus();
-            Process? owned = null;
-            try
+            if (status.ProcessId > 0 && status.ProcessId != Environment.ProcessId && status.ProcessStartedAt is { } started)
             {
-                if (status.ProcessId > 0 && status.ProcessId != Environment.ProcessId && status.ProcessStartedAt is { } started)
+                Process? candidate;
+                try { candidate = Process.GetProcessById(status.ProcessId); }
+                catch (ArgumentException) { candidate = null; }
+                using var worker = candidate;
+                if (worker != null && MatchesWorker(worker, started))
                 {
-                    try
-                    {
-                        var candidate = Process.GetProcessById(status.ProcessId);
-                        _ = candidate.SafeHandle; // Pin identity before checking or awaiting it.
-                        if (candidate.StartTime.ToUniversalTime() == started.UtcDateTime && candidate.ProcessName.Equals("AutoWeaver", StringComparison.OrdinalIgnoreCase)) owned = candidate;
-                        else candidate.Dispose();
-                    }
-                    catch (ArgumentException) { }
-                }
-                if (owned != null)
-                {
-                    try { await owned.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(20)); }
+                    try { await worker.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(20)); }
                     catch (TimeoutException)
                     {
-                        if (!owned.HasExited) owned.Kill(entireProcessTree: true);
-                        await owned.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(5));
+                        try { if (!worker.HasExited) worker.Kill(entireProcessTree: true); }
+                        catch (InvalidOperationException) when (worker.HasExited) { }
+                        await worker.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(5));
                     }
-                    return;
                 }
-                // A worker still starting may hold its lease before publishing its PID. Wait for it too.
-                using (var lease = _store.TryAcquireWorkerLease()) { if (lease != null) return; }
-                if (DateTime.UtcNow >= deadline) throw new TimeoutException("Worker stop was requested, but its process could not be verified as exited.");
-                await Task.Delay(100);
             }
-            finally { owned?.Dispose(); }
+            // A stale or exited PID doesn't prove the queue is idle. A worker
+            // starting up may already hold this lease before publishing its PID.
+            using (var lease = _store.TryAcquireWorkerLease()) { if (lease != null) return; }
+            if (elapsed.Elapsed >= TimeSpan.FromSeconds(25)) throw new TimeoutException("Worker stop was requested, but its process could not be verified as exited.");
+            await Task.Delay(100);
         }
     }
 

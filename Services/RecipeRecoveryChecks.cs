@@ -102,6 +102,29 @@ internal static class RecipeRecoveryChecks
         var once = new RecipeRecoveryCoordinator(Manifest(basic));
         Check("first transition is available", await Find(once) != null);
         Check("same page without progress cannot loop", await Find(once) == null);
+        foreach (var repeatEnabled in new[] { false, true })
+        {
+            var prefix = Version("prefix", Step("first"), Step("next"), Step("first"));
+            prefix.Recording.Steps[2].Enabled = repeatEnabled;
+            var resume = new RecipeRecoveryCoordinator(Manifest(prefix));
+            resume.Before(page);
+            resume.Completed(prefix.Recording.Steps[0], null);
+            var continuation = await Find(resume);
+            Check(repeatEnabled ? "Enabled repeated action still blocks re-entry" : "Disabled duplicate cannot block a verified continuation",
+                repeatEnabled ? continuation == null : continuation?.Index == 1);
+        }
+        var sameLabel = Version("normalized", Step("name","fill"), Step("name","fill"));
+        sameLabel.Recording.Steps[0].Hints!.Label = "  Street   NAME ";
+        sameLabel.Recording.Steps[1].Hints!.Label = "street name";
+        sameLabel.Recording.Steps[1].Selector = "#another-field";
+        Check("Whitespace and case alone do not establish independent recorded anchors",
+            await Find(new(Manifest(sameLabel)), probe: (step,_)=>Task.FromResult(new RecipeTargetState(true,true,null,null,step.Selector))) == null);
+        sameLabel.Recording.Steps[1].Hints!.Question = "Other address";
+        Check("Equal labels still allow distinct recorded question contexts",
+            await Find(new(Manifest(sameLabel)), probe: (step,_)=>Task.FromResult(new RecipeTargetState(true,true,null,null,step.Selector))) != null);
+        var mixedFrames = Version("mixed-frames", Step("header"), Step("next"), Step("embedded"));
+        mixedFrames.Recording.Steps[2].Context = new() { Frames = ["#embedded"] };
+        Check("An embedded last anchor invalidates the whole main-page candidate", await Find(new(Manifest(mixedFrames))) == null);
         var captures = 0;
         Check("page becomes unready at final validation", await Find(new(Manifest(basic)), _ => Task.FromResult(++captures == 3 ? page with { Ready = false } : page)) == null);
         captures = 0;

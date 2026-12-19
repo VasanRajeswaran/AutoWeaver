@@ -126,16 +126,38 @@ public sealed class ObservationHub
     private readonly List<(Func<ObservedRequest, bool> Match, TaskCompletionSource<ObservedRequest> Done)> _waiters = new();
     private long _seq;
     private readonly List<string> _secrets = new();
+    private readonly HashSet<string> _runOnlySecrets = new(StringComparer.Ordinal);
 
     /// <summary>A value of this run that must never appear in observations (a sensitive input, a runtime variable).</summary>
-    public void AddSecret(string? value)
+    public void AddSecret(string? value) => RegisterSecret(value, false);
+    internal void AddRunSecret(string? value) => RegisterSecret(value, true);
+    private void RegisterSecret(string? value, bool runOnly)
     {
         if (string.IsNullOrEmpty(value) || value.Length < 4 || value.StartsWith("{{", StringComparison.Ordinal)) return;
-        lock (_gate) if (!_secrets.Contains(value)) { _secrets.Add(value); _secrets.Sort((a, b) => b.Length.CompareTo(a.Length)); }
+        lock (_gate)
+        {
+            if (!runOnly) _runOnlySecrets.Remove(value);
+            if (_secrets.Contains(value)) return;
+            if (runOnly) _runOnlySecrets.Add(value);
+            _secrets.Add(value);
+            _secrets.Sort((a, b) => b.Length.CompareTo(a.Length));
+        }
+    }
+
+    // Called only after all repetitions and their observers have finished.
+    // Existing history is already masked. Keep caller-supplied masks intact.
+    internal void EndBrowserSession()
+    {
+        lock (_gate)
+        {
+            _secrets.RemoveAll(_runOnlySecrets.Contains);
+            _runOnlySecrets.Clear();
+            _action = _lastAction = null;
+        }
     }
 
     /// <summary>Masks this run's sensitive values (and redaction patterns) in text shown to the person.</summary>
-    public string MaskText(string text) => Redaction.Text(Mask(text));
+    public string MaskText(string text) { lock (_gate) return Redaction.Text(Mask(text)); }
 
     private string Mask(string text)
     {
@@ -226,7 +248,7 @@ public sealed class ObservationHub
             // window still covers its late consequences).
             AddStepStart(stepId, label, kind, now);
             if (PassiveKinds.Contains(kind)) { if (_action != null) _lastAction = _action with { Ended = now }; _action = null; return; }
-            _action = new ActionWindow(stepId, Redaction.Text(label, 120), kind, now, null, PollingEndpointsBefore(now), ActionSafety.LooksConsequential(label, kind));
+            _action = new ActionWindow(stepId, Mask(Redaction.Text(label, 120)), kind, now, null, PollingEndpointsBefore(now), ActionSafety.LooksConsequential(label, kind));
         }
     }
 
@@ -640,9 +662,12 @@ public sealed class ObservationHub
         try { body = await reader(request, maxBytes, ct); }
         catch (Exception ex) when (ex is not OperationCanceledException) { return null; }
         if (body == null) return null;
-        string preview;
-        lock (_gate) preview = Mask(Redaction.Text(body, 600));
-        request.Preview = preview;
+        lock (_gate)
+        {
+            // A pending read may outlive the adapter and its run-specific masks.
+            if (reader != BodyReader) return null;
+            request.Preview = Mask(Redaction.Text(body, 600));
+        }
         return body;
     }
 

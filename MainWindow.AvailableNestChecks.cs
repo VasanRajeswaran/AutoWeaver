@@ -154,14 +154,27 @@ public partial class MainWindow
                     var flow = Make(mode is "individual" or "paced" ? "normal" : mode); var fail = mode is "none" or "ambiguous" or "wrong-question";
                     if (mode == "individual") { flow.Nests[0].ChooseAvailable = false; foreach (var s in flow.Steps.Where(s => s.NestId != "")) s.VariableNesting = true; }
                     Exception? error = null;
+                    var messages = new List<string>();
+                    if (mode == "normal") flow.Steps[2].Label = "Submit";
                     var runtime = Stopwatch.StartNew();
                     try
                     {
                         var options = new ReplayOptions { UseWindowsCursor = false, Speed = 5, TargetRuntimeSeconds = mode == "paced" ? 3 : 0, RepeatCount = mode == "repeat" ? 2 : 1 };
                         if (engine == "WebView2") { await window._engine.NavigateAsync(flow.StartUrl); await window._engine.ReplayAsync(flow, options, ct); }
-                        else await new PlaywrightWorkflowRunner().RunAsync(flow, options, new() { ProfileDirectory = Path.Combine(TestIsolation.Root!, "available-" + mode), ArtifactsDirectory = Path.Combine(TestIsolation.Root!, "available-evidence-" + mode), ProxyServer = gateway.ProxyUri, Headless = true }, ct);
+                        else
+                        {
+                            var runner = new PlaywrightWorkflowRunner();
+                            runner.Log += messages.Add;
+                            await runner.RunAsync(flow, options, new() { ProfileDirectory = Path.Combine(TestIsolation.Root!, "available-" + mode), ArtifactsDirectory = Path.Combine(TestIsolation.Root!, "available-evidence-" + mode), ProxyServer = gateway.ProxyUri, Headless = true }, ct);
+                        }
                     }
                     catch (Exception ex) when (!ct.IsCancellationRequested) { error = ex; }
+                    if (engine == "Patchright" && mode == "normal")
+                        Check("Background safety log uses the actual chosen step number", messages.Any(m => m.Contains("Step 3 pressed")));
+                    if (mode == "wrong-question")
+                        Check(engine + " distinguishes an unrecorded question", error?.Message.Contains("None of the 3 recorded options") == true, error?.Message ?? "");
+                    if (mode == "none")
+                        Check(engine + " identifies a disabled option", error?.Message.Contains("disabled throughout") == true, error?.Message ?? "");
                     if (mode == "paced") Check(engine + " pacing is applied independently of playback speed", runtime.Elapsed.TotalSeconds >= 3 && error == null);
                     Check(engine + " " + mode, fail ? error != null && (error.Message.Contains("nest", StringComparison.OrdinalIgnoreCase) || error.Message.Contains("question", StringComparison.OrdinalIgnoreCase)) : error == null, error?.Message ?? "strictly selected Cedar; one click per repetition");
                 }

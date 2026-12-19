@@ -559,6 +559,27 @@ public static class BackgroundBrowserChecks
             Assert(site.Count("/") == before, "The browser reached the website without its gateway.");
         });
 
+        await Check("Click guard rechecks layout after hover without a second press", async key =>
+        {
+            var flow = Flow(Step("click", "#resize"), Step("assertText", "#count", "1"),
+                Step("assertText", "#outside", "0"));
+            flow.StartUrl = site.Url + "changing-layout";
+            await Run(flow, key, options: new() { UseWindowsCursor = false, Speed = 5 });
+        });
+        await Check("Click guard reports a covered control without exposing page content", async key =>
+        {
+            var flow = Flow(Step("click", "#blocked"));
+            flow.StartUrl = site.Url + "changing-layout";
+            try { await Run(flow, key); }
+            catch (Exception ex)
+            {
+                Assert(ex.Message.Contains("intercepted", StringComparison.OrdinalIgnoreCase)
+                    && !ex.Message.Contains("PRIVATE_MARKER"), "Expected a redacted interception reason. " + ex.Message);
+                return;
+            }
+            throw new Exception("The covered control should not be clicked.");
+        });
+
         // Opt-in endurance: AW_ENDURANCE=N runs N successful workflows and N/4 failing ones back to back, recording the
         // host's memory, handles and threads and any browser processes left behind after each run.
         if (int.TryParse(Environment.GetEnvironmentVariable("AW_ENDURANCE"), out var rounds) && rounds > 0)
@@ -573,8 +594,9 @@ public static class BackgroundBrowserChecks
                     var flow = Flow(Step("click", failing ? "#does-not-exist" : "#fresh-run"));
                     flow.Steps[0].TimeoutMs = 800;
                     var timer = Stopwatch.StartNew();
-                    try { await Run(flow, key + "-" + i); if (failing) throw new InvalidOperationException("A failing run passed."); }
-                    catch (InvalidOperationException) when (failing) { }
+                    // A successful negative case or a startup failure must fail the endurance check.
+                    if (failing) await MustFail(flow, key + "-" + i, "Stage: target lookup.");
+                    else await Run(flow, key + "-" + i);
                     var leftovers = 0;
                     for (var w = 0; w < 30; w++) { leftovers = NetworkProbe.Descendants().Count(BrowserOrDriver); if (leftovers == 0) break; await Task.Delay(100); }
                     self.Refresh();
@@ -655,6 +677,15 @@ public static class BackgroundBrowserChecks
                         "/hidden-duplicate" => HiddenDuplicatePage,
                         "/webrtc" => WebRtcPage,
                         "/glide" => GlidePage,
+                        "/changing-layout" => """
+                            <style>button {width:420px;height:60px} #cover {position:absolute;inset:0;background:white}</style>
+                            <button id="resize" onpointerenter="this.style.width='70px'">Resize</button>
+                            <div style="position:relative"><button id="blocked">Blocked</button><div id="cover">PRIVATE_MARKER</div></div>
+                            <output id="count">0</output><output id="outside">0</output>
+                            <script>document.addEventListener('mousedown', e => {
+                              document.getElementById(e.target.id==='resize'?'count':'outside').textContent++;
+                            });</script>
+                            """,
                         "/viewport-check" => "<div id='viewport-size'></div><script>document.querySelector('#viewport-size').textContent=innerWidth+'x'+innerHeight</script>",
                         "/wrapped-caption" => "<style>body{margin:0}.wrap{width:460px;margin:50px;font:24px Arial;line-height:1.6}</style><div class='wrap'><span id='wrapped-caption' onclick=\"document.querySelector('#wrapped-count').textContent=++window.count\">A food donation point where customers can donate long life food to local charities</span></div><div id='wrapped-count'>0</div><script>window.count=0</script>",
                         "/ua-check" => "<iframe src='/ua-child'></iframe><div id='ua-ready'>waiting</div><script>fetch('/ua-fetch').then(()=>{document.querySelector('#ua-ready').textContent='ready'})</script>",

@@ -126,11 +126,13 @@ public sealed partial class BrowserAutomation
             // Armed before the click: the file goes straight to AutoWeaver's folder; no Save As dialog or download bar.
             EventHandler<CoreWebView2DownloadStartingEventArgs> onStart = (_, e) =>
             {
+                if (ct.IsCancellationRequested || started.Task.IsCompleted) { e.Cancel = true; return; }
                 var suggested = Path.GetFileName(e.ResultFilePath);
                 e.ResultFilePath = temp; e.Handled = true;
                 started.TrySetResult((e.DownloadOperation, suggested));
             };
-            Core.DownloadStarting += onStart;
+            var source = Core;
+            source.DownloadStarting += onStart;
             owner._popupDownloadSink = e => onStart(null, e);   // a download that opens a new window
             try
             {
@@ -139,15 +141,37 @@ public sealed partial class BrowserAutomation
                 try { download = await started.Task.WaitAsync(TimeSpan.FromMilliseconds(startTimeoutMs), ct); }
                 catch (TimeoutException) { throw new InvalidOperationException($"Clicking '{step.Label}' did not start a download within {startTimeoutMs / 1000.0:0.#} s."); }
                 var finished = new TaskCompletionSource<CoreWebView2DownloadState>(TaskCreationOptions.RunContinuationsAsynchronously);
-                download.operation.StateChanged += (_, _) => { if (download.operation.State != CoreWebView2DownloadState.InProgress) finished.TrySetResult(download.operation.State); };
-                if (download.operation.State != CoreWebView2DownloadState.InProgress) finished.TrySetResult(download.operation.State);
+                void Changed(object? sender, object e)
+                {
+                    if (download.operation.State != CoreWebView2DownloadState.InProgress) finished.TrySetResult(download.operation.State);
+                }
                 CoreWebView2DownloadState state;
-                try { state = await finished.Task.WaitAsync(TimeSpan.FromMilliseconds(completeTimeoutMs), ct); }
-                catch (TimeoutException) { download.operation.Cancel(); throw new InvalidOperationException($"The download did not finish within {completeTimeoutMs / 1000.0:0.#} s."); }
+                download.operation.StateChanged += Changed;
+                try
+                {
+                    Changed(null, EventArgs.Empty);
+                    state = await finished.Task.WaitAsync(TimeSpan.FromMilliseconds(completeTimeoutMs), ct);
+                }
+                catch (TimeoutException) { throw new InvalidOperationException($"The download did not finish within {completeTimeoutMs / 1000.0:0.#} s."); }
+                finally { try { download.operation.StateChanged -= Changed; } catch (Exception) { /* browser closed */ } }
                 if (state != CoreWebView2DownloadState.Completed) throw new InvalidOperationException("The download was interrupted: " + download.operation.InterruptReason);
                 return new(temp, download.suggested, download.operation.Uri);
             }
-            finally { Core.DownloadStarting -= onStart; owner._popupDownloadSink = null; owner.ClosePopups(); }
+            finally
+            {
+                owner._popupDownloadSink = null;
+                try { source.DownloadStarting -= onStart; } catch (Exception) { /* browser closed */ }
+                if (started.Task.IsCompletedSuccessfully)
+                {
+                    try
+                    {
+                        var operation = started.Task.Result.Operation;
+                        if (operation.State == CoreWebView2DownloadState.InProgress) operation.Cancel();
+                    }
+                    catch (Exception) { /* browser closed */ }
+                }
+                owner.ClosePopups();
+            }
         }
 
         public async Task<bool> ClickSelectorAsync(string selector, int timeoutMs, CancellationToken ct)

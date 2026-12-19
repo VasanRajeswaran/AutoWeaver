@@ -14,6 +14,16 @@ namespace AutoWeaver.Services;
 /// </summary>
 public sealed class PlaywrightSession : IAsyncDisposable
 {
+    // Dedicated background processes only. V8 can otherwise expand the young
+    // generation to 64 MiB on a large machine during long runs. This limits a
+    // semi-space, not the total heap or the memory available to a web page.
+    internal const string WorkerNodeOptions = "--max-semi-space-size=8";
+    internal static void ConfigureWorkerMemory()
+    {
+        if (string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("NODE_OPTIONS")))
+            Environment.SetEnvironmentVariable("NODE_OPTIONS", WorkerNodeOptions, EnvironmentVariableTarget.Process);
+    }
+
     public static readonly TimeSpan ShutdownLimit = TimeSpan.FromSeconds(10);
     /// <summary>
     /// The limit once the owner has seen its browser close: the driver then has nothing left to close and exits within a

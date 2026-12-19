@@ -41,10 +41,14 @@ public sealed class WebView2Observer : IAsyncDisposable
     {
         hub.PageOpened(Engine, pageKey);
         var o = new WebView2Observer(core, hub, pageKey);
-        o.Subscribe(hub, fullConsole: false);
-        await o.Enable("Network", """{"maxTotalBufferSize":1000000,"maxResourceBufferSize":200000}""");
-        await o.AttachChildTargetsAsync();
-        return o;
+        try
+        {
+            o.Subscribe(hub, fullConsole: false);
+            await o.Enable("Network", """{"maxTotalBufferSize":1000000,"maxResourceBufferSize":200000}""");
+            await o.AttachChildTargetsAsync();
+            return o;
+        }
+        catch { await o.DisposeAsync(); throw; }
     }
 
     /// <summary>Starts observing. <paramref name="fullConsole"/> also enables the page console (Runtime domain).</summary>
@@ -54,14 +58,18 @@ public sealed class WebView2Observer : IAsyncDisposable
         hub.Capabilities["engine"] = "Studio (WebView2)";
         hub.Capabilities["network"] = "requests, responses, redirects, failures, cache and service-worker flags, initiator, WebSockets, event streams (main page and same-process frames)";
         hub.Capabilities["console"] = fullConsole ? "full page console and script errors (Runtime domain on)" : "script errors, unhandled rejections and browser reports (page console off: it can be detected by websites)";
-        hub.BodyReader = o.ReadBodyAsync;
-        o.Subscribe(hub, fullConsole);
-        // Bounded buffers inside the browser for response bodies (read only when a check needs one).
-        await o.Enable("Network", """{"maxTotalBufferSize":8000000,"maxResourceBufferSize":1000000}""");
-        await o.Enable("Log", "{}");
-        if (fullConsole) await o.Enable("Runtime", "{}");
-        if (await o.AttachChildTargetsAsync()) hub.Capabilities["network"] += "; frames of other websites and workers (attached automatically)";
-        return o;
+        try
+        {
+            o.Subscribe(hub, fullConsole);
+            // Bounded buffers inside the browser for response bodies (read only when a check needs one).
+            await o.Enable("Network", """{"maxTotalBufferSize":8000000,"maxResourceBufferSize":1000000}""");
+            await o.Enable("Log", "{}");
+            if (fullConsole) await o.Enable("Runtime", "{}");
+            if (await o.AttachChildTargetsAsync()) hub.Capabilities["network"] += "; frames of other websites and workers (attached automatically)";
+            hub.BodyReader = o.ReadBodyAsync;
+            return o;
+        }
+        catch { await o.DisposeAsync(); throw; }
     }
 
     /// <summary>A request id unique across this window's sessions (child targets number their requests independently).</summary>

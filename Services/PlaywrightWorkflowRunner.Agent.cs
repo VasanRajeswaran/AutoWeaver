@@ -147,7 +147,7 @@ public sealed partial class PlaywrightWorkflowRunner
         {
             try { if (_observer != null && !page.IsClosed) await _observer.CollectPageErrorsAsync(page); } catch (Exception) { }
             Observations.EndAction();
-            _variables.Clear(); _unexpectedDialog = null; _stepInput = null; _resolvedTargets.Remove(step.Id);
+            _variables.Clear(); _unexpectedDialog = null; _stepInput = null; _resolvedTargets.Remove(step.Id); _aims.Clear();
         }
     }
 
@@ -163,8 +163,8 @@ public sealed partial class PlaywrightWorkflowRunner
     /// <summary>Ends the agent session: page handlers removed, observer detached. The caller closes the browser.</summary>
     internal async Task EndAgentSessionAsync()
     {
-        foreach (var unsubscribe in _unsubscribe) { try { unsubscribe(); } catch (Exception) { } }
-        _unsubscribe.Clear(); _pages.Clear(); _agentRegistered.Clear(); _dialogs.Clear(); _mousePositions.Clear(); _aims.Clear(); _resolvedTargets.Clear();
+        DetachPageHandlers();
+        _pages.Clear(); _agentRegistered.Clear(); _mousePositions.Clear(); _aims.Clear(); _resolvedTargets.Clear();
         _variables.Clear(); _navigationEpochs.Clear(); _navigationBaselines.Clear(); _stepInput = null;
         if (_observer != null) { try { await _observer.DisposeAsync(); } catch (Exception) { } _observer = null; }
         _agentApi?.Dispose(); _agentApi = null;

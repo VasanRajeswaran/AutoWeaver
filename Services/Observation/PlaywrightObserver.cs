@@ -16,6 +16,8 @@ public sealed class PlaywrightObserver : IAsyncDisposable
     private readonly IBrowserContext _context;
     private readonly ObservationHub _hub;
     private readonly List<Action> _detach = new();
+    private readonly Dictionary<IPage,Action> _pageSubscriptions = new(ReferenceEqualityComparer.Instance);
+    internal int WatchedPageCount { get { lock (_gate) return _pageSubscriptions.Count; } }
     private readonly Dictionary<IRequest, string> _ids = new(ReferenceEqualityComparer.Instance);
     private readonly Dictionary<string, IResponse> _responses = new(StringComparer.Ordinal);
     private readonly Queue<string> _responseOrder = new();
@@ -44,20 +46,31 @@ public sealed class PlaywrightObserver : IAsyncDisposable
         var observer = new PlaywrightObserver(context, hub, pageAlias ?? (_ => "main"));
         hub.Capabilities["engine"] = "Background (Patchright, Chrome for Testing)";
         hub.Capabilities["network"] = "requests, responses, redirects, failures, WebSockets (handshake and the size of each message sent) of every page and popup of the browser context; initiator is inferred from the request type";
-        hub.BodyReader = observer.ReadBodyAsync;
         EventHandler<IRequest> request = (_, r) => observer.OnRequest(r);
         EventHandler<IResponse> response = (_, r) => observer.OnResponse(r);
         EventHandler<IRequest> finished = (_, r) => observer.OnFinished(r);
         EventHandler<IRequest> failed = (_, r) => observer.OnFailed(r);
         EventHandler<IPage> page = (_, p) => observer.Watch(p, opened: true);
-        context.Request += request; context.Response += response; context.RequestFinished += finished; context.RequestFailed += failed; context.Page += page;
-        observer._detach.Add(() => { context.Request -= request; context.Response -= response; context.RequestFinished -= finished; context.RequestFailed -= failed; context.Page -= page; });
-        // Page errors are reported by a listener (no console or page wrapping): kept in a closure-held store with a
-        // random name and read at step boundaries.
-        if (pageErrorInitScript) await context.AddInitScriptAsync(observer.ErrorListenerScript);
-        else hub.Capabilities["console"] = "script errors and unhandled rejections from the moment AutoWeaver first works on each page (error listener added then, not at document creation, so a download is never held back)";
-        foreach (var existing in context.Pages) observer.Watch(existing, opened: false);
-        return observer;
+        try
+        {
+            observer._detach.Add(() => context.Request -= request);
+            observer._detach.Add(() => context.Response -= response);
+            observer._detach.Add(() => context.RequestFinished -= finished);
+            observer._detach.Add(() => context.RequestFailed -= failed);
+            observer._detach.Add(() => context.Page -= page);
+            context.Request += request; context.Response += response; context.RequestFinished += finished; context.RequestFailed += failed; context.Page += page;
+            if (pageErrorInitScript) await context.AddInitScriptAsync(observer.ErrorListenerScript);
+            else hub.Capabilities["console"] = "script errors and unhandled rejections from the moment AutoWeaver first works on each page (error listener added then, not at document creation, so a download is never held back)";
+            foreach (var existing in context.Pages) observer.Watch(existing, opened: false);
+            hub.BodyReader = observer.ReadBodyAsync;
+            return observer;
+        }
+        catch
+        {
+            // The caller cannot dispose an observer that never finished attaching.
+            await observer.DisposeAsync();
+            throw;
+        }
     }
 
     /// <summary>The page-error listener (a closure-held store under a random name, read at step boundaries).</summary>
@@ -103,6 +116,7 @@ public sealed class PlaywrightObserver : IAsyncDisposable
 
     private void Watch(IPage page, bool opened)
     {
+        if (_disposed || page.IsClosed) return;
         // A page that appears during a step was opened by it (a popup, a target=_blank link, window.open).
         if (opened) _hub.PageOpened(Engine, KeyOf(page));
         EventHandler<IConsoleMessage> console = (_, m) =>
@@ -132,8 +146,31 @@ public sealed class PlaywrightObserver : IAsyncDisposable
                 catch (Exception) { }   // observation never disturbs a run
             };
         };
-        page.Console += console; page.PageError += error; page.WebSocket += socket;
-        lock (_gate) _detach.Add(() => { page.Console -= console; page.PageError -= error; page.WebSocket -= socket; });
+        void Detach()
+        {
+            page.Close -= Closed;
+            page.Console -= console;
+            page.PageError -= error;
+            page.WebSocket -= socket;
+        }
+        void Closed(object? sender, IPage target)
+        {
+            lock (_gate)
+            {
+                _pageKeys.Remove(page);
+                if (!_pageSubscriptions.Remove(page)) return;
+            }
+            try { Detach(); } catch (Exception) { }
+        }
+        lock (_gate)
+        {
+            if (_disposed || !_pageSubscriptions.TryAdd(page, Detach)) return;
+            page.Console += console;
+            page.PageError += error;
+            page.WebSocket += socket;
+            page.Close += Closed;
+        }
+        if (page.IsClosed) Closed(null, page);
     }
 
     private string IdFor(IRequest request)
@@ -249,7 +286,12 @@ public sealed class PlaywrightObserver : IAsyncDisposable
     {
         List<Action> detach;
         _disposed = true;
-        lock (_gate) { detach = _detach.ToList(); _detach.Clear(); _ids.Clear(); _responses.Clear(); _responseOrder.Clear(); _redirecting.Clear(); _pageKeys.Clear(); }
+        lock (_gate)
+        {
+            detach = _detach.Concat(_pageSubscriptions.Values).ToList();
+            _detach.Clear(); _pageSubscriptions.Clear();
+            _ids.Clear(); _responses.Clear(); _responseOrder.Clear(); _redirecting.Clear(); _pageKeys.Clear();
+        }
         foreach (var d in detach) try { d(); } catch (Exception) { }
         if (_hub.BodyReader == ReadBodyAsync) _hub.BodyReader = null;
         return ValueTask.CompletedTask;

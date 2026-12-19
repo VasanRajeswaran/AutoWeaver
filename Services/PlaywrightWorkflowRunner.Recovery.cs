@@ -19,10 +19,23 @@ public sealed partial class PlaywrightWorkflowRunner
     /// <summary>Later recorded steps whose work an AI recovery already did (skipped with that status, never silently).</summary>
     private readonly HashSet<WorkflowStep> _replacedByRecovery = new(ReferenceEqualityComparer.Instance);
 
+    private void ReleaseRecovery()
+    {
+        // Injected providers belong to their caller and can span repetitions.
+        var owned = ReferenceEquals(_aiRecoveryProvider, _aiStepProviderForTests) ? null : _aiRecoveryProvider;
+        _aiRecovery = null;
+        _aiRecoveryProvider = _aiStepProviderForTests = null;
+        _aiRecoveryExecution = "";
+        _recoverySettings = null;
+        _completedForRecovery.Clear();
+        _replacedByRecovery.Clear();
+        try { owned?.Dispose(); }
+        catch (Exception ex) { BrowserCrashGuard.Trace("bg: recovery cleanup failed " + ex.GetType().Name); }
+    }
+
     private void PrepareAiRecovery(BackgroundBrowserOptions settings, string proxy)
     {
-        _aiRecovery = null; _aiRecoveryProvider?.Dispose(); _aiRecoveryProvider = null; _completedForRecovery.Clear(); _replacedByRecovery.Clear();
-        _recoverySettings = null; _aiStepProviderForTests = settings.AiProviderForTests;
+        _aiStepProviderForTests = settings.AiProviderForTests;
         _unattendedRun = settings.ReportMetadata?.RunMode?.StartsWith("scheduled", StringComparison.Ordinal) == true || settings.ReportMetadata?.RunMode == JobReporting.ForceRunMode || settings.AiRecovery is { Enabled: true };
         if (settings.AiRecovery is not { Enabled: true } recovery || settings.AiAgent is not { } agent) return;
         _recoverySettings = recovery;

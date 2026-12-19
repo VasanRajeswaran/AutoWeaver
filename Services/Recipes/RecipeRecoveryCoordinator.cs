@@ -52,7 +52,9 @@ internal sealed class RecipeRecoveryCoordinator
     private sealed record Done(string Key, string Kind, string? Value, bool? Checked, string Requested, long Progress);
     private readonly RecipeRunManifest _manifest;
     private readonly Dictionary<string, List<Page>> _pages = new(StringComparer.OrdinalIgnoreCase);
-    private readonly Dictionary<(string Revision, string Step), Page> _actionPages = new();
+    // Only visited revisions need the reverse lookup used by the action journal.
+    // Keep this separate from the origin index, which covers the complete catalog.
+    private readonly Dictionary<string, Dictionary<string, Page>> _actionPages = new(StringComparer.Ordinal);
     private readonly Dictionary<string, List<Done>> _journal = new(StringComparer.Ordinal);
     private readonly HashSet<(string Revision, int Index, string Token, long Progress)> _attempted = [];
     private readonly HashSet<(string Page,string Action)> _visitedPageActions = [];
@@ -155,44 +157,80 @@ internal sealed class RecipeRecoveryCoordinator
         _manifest = manifest;
         Current = manifest.Versions.Single(v => v.Latest && v.RecipeId == manifest.DefaultRecipeId);
         UsedRecipes.Add(Current.RecipeId);
-        foreach (var version in manifest.Versions) IndexVersion(version);
+        var origins = new Dictionary<string,string>(StringComparer.Ordinal);
+        foreach (var version in manifest.Versions) IndexVersion(version, origins);
     }
     internal void AddSideVersion(RecipeRunVersion version)
     {
         if (!version.Recording.SideRecipe || _manifest.Versions.Any(v => v.RevisionId == version.RevisionId)) return;
         version.Recording.Validate(); _manifest.Versions.Add(version); IndexVersion(version);
     }
-    private void IndexVersion(RecipeRunVersion version)
+    private static string Website(string url, Dictionary<string,string> origins)
     {
-            var steps = version.Recording.Steps.ToArray(); var starts = RecordingPageStarts(steps);
-            for (int start = 0; start < steps.Length;)
+        if (!origins.TryGetValue(url, out var origin)) origins[url] = origin = Origin(url);
+        return origin;
+    }
+    private void IndexVersion(RecipeRunVersion version, Dictionary<string,string>? origins = null)
+    {
+        origins ??= new(StringComparer.Ordinal);
+        var steps = version.Recording.Steps;
+        var starts = RecordingPageStarts(steps, origins);
+        for (int start = 0; start < steps.Count;)
+        {
+            var end = start + 1;
+            while (end < steps.Count && !starts[end]) end++;
+            string? origin = null;
+            var count = 0;
+            for (var i = start; i < end; i++)
             {
-                var end = start + 1;
-                while (end < steps.Length && !starts[end]) end++;
-                var anchors = steps[start..end].Where(s => s.Enabled && IsAnchor(s)).ToArray();
-                var origin = anchors.Length == 0 ? "" : Origin(anchors[0].Url);
-                if (origin.Length > 0 && anchors.All(s => (s.Url == anchors[0].Url || Origin(s.Url) == origin) &&
-                    s.Context.Page is "main" or "" && s.Context.Frames.Count == 0))
+                var step = steps[i];
+                if (!step.Enabled || !IsAnchor(step)) continue;
+                var website = Website(step.Url, origins);
+                origin ??= website;
+                if (website.Length == 0 || origin != website ||
+                    step.Context.Page is not ("main" or "") || step.Context.Frames.Count != 0)
                 {
-                    if (!_pages.TryGetValue(origin, out var pages)) _pages[origin] = pages = [];
-                    var page = new Page(version, start, end, anchors, origin);
-                    pages.Add(page);
-                    foreach (var anchor in anchors) _actionPages[(version.RevisionId, anchor.Id)] = page;
+                    count = 0;
+                    break;
                 }
-                start = end;
+                count++;
             }
+            if (count > 0 && origin != null)
+            {
+                var anchors = new WorkflowStep[count];
+                for (int i = start, n = 0; i < end; i++)
+                    if (count == end - start || steps[i].Enabled && IsAnchor(steps[i])) anchors[n++] = steps[i];
+                if (!_pages.TryGetValue(origin, out var pages)) _pages[origin] = pages = [];
+                pages.Add(new Page(version, start, end, anchors, origin));
+            }
+            start = end;
+        }
+    }
+    private Page? JournalPage(string revision, string stepId)
+    {
+        if (!_actionPages.TryGetValue(revision, out var index))
+        {
+            index = new(StringComparer.Ordinal);
+            foreach (var pages in _pages.Values)
+                foreach (var page in pages)
+                    if (page.Version.RevisionId == revision)
+                        foreach (var anchor in page.Anchors) index[anchor.Id] = page;
+            _actionPages.Add(revision, index);
+        }
+        return index.GetValueOrDefault(stepId);
     }
     // Display grouping can split a legacy recording at an inserted modern step
     // (for example, a different session query string). A fragment is not a whole
     // page and must never become an adaptive entry point on that evidence alone.
     internal static bool[] RecordingPageStarts(IReadOnlyList<WorkflowStep> steps)
+        => RecordingPageStarts(steps, new(StringComparer.Ordinal));
+
+    private static bool[] RecordingPageStarts(IReadOnlyList<WorkflowStep> steps, Dictionary<string,string> origins)
     {
         var starts=new bool[steps.Count];
         if(steps.Count==0)return starts;
         starts[0]=true;
         WorkflowStep? previous=null;
-        var origins=new Dictionary<string,string>(StringComparer.Ordinal);
-        string Website(string url) { if(!origins.TryGetValue(url,out var origin))origins[url]=origin=Origin(url);return origin; }
         for(var i=0;i<steps.Count;i++) {
             var step=steps[i];
             if(!step.Enabled)continue; // Disabled actions cannot introduce execution boundaries.
@@ -201,7 +239,7 @@ internal sealed class RecipeRecoveryCoordinator
                 var bothDocuments=!string.IsNullOrEmpty(before?.Doc)&&!string.IsNullOrEmpty(here?.Doc);
                 var documentsDiffer=bothDocuments&&before!.Doc!=here!.Doc;
                 var pagesDiffer=!string.IsNullOrEmpty(before?.Id)&&!string.IsNullOrEmpty(here?.Id)&&before!.Id!=here!.Id;
-                var previousOrigin=Website(previous.Url);var currentOrigin=Website(step.Url);
+                var previousOrigin=Website(previous.Url,origins);var currentOrigin=Website(step.Url,origins);
                 var originsDiffer=previousOrigin.Length>0&&currentOrigin.Length>0&&previousOrigin!=currentOrigin;
                 var explicitNavigation=step.Kind is "navigate" or "newTab" or "switchTab";
                 // A known unchanged document takes precedence over a submit marker:
@@ -223,6 +261,20 @@ internal sealed class RecipeRecoveryCoordinator
     internal static bool IsAnchor(WorkflowStep s) => s.Kind is "click" or "fill" or "type" or "select" or "check" or "uncheck"
         && s.Hints != null && !s.Sensitive && HasIdentity(s);
     private static string Normalize(string? text) => string.IsNullOrEmpty(text) ? "" : Regex.Replace(text, @"\s+", " ").Trim().ToLowerInvariant();
+    private static bool HasIndependentAnchors(WorkflowStep[] anchors)
+    {
+        if (anchors.Length < 2) return false;
+        // A different normalized label already proves the serialized identities
+        // differ. Retain full comparison for equal labels, scoped controls and
+        // non-ASCII data (including malformed UTF-16 that JSON may replace).
+        var first = Normalize(anchors[0].Hints?.Label);
+        var second = Normalize(anchors[1].Hints?.Label);
+        if (first != second && Ascii.IsValid(first) && Ascii.IsValid(second)) return true;
+        var identity = Identity(anchors[0]);
+        for (var i = 1; i < anchors.Length; i++)
+            if (Identity(anchors[i]) != identity) return true;
+        return false;
+    }
     // Equal captions can belong to different forms, questions, or repeated product rows.
     // Keep semantic scope in the journal without relying on generated CSS IDs or coordinates.
     private static string Identity(WorkflowStep s) => JsonSerializer.Serialize(new {
@@ -271,7 +323,7 @@ internal sealed class RecipeRecoveryCoordinator
         if (!_journal.TryGetValue(_beforeToken, out var actions)) _journal[_beforeToken] = actions = [];
         var actionKey=Key(step);
         actions.Add(new(actionKey, step.Kind, state?.Value, state?.Checked, step.Value, _progress));
-        var knownPage = _actionPages.GetValueOrDefault((Current.RevisionId, step.Id));
+        var knownPage = JournalPage(Current.RevisionId, step.Id);
         if (knownPage != null) _visitedPageActions.Add((knownPage.JournalIdentity,actionKey));
     }
 
@@ -403,7 +455,7 @@ internal sealed class RecipeRecoveryCoordinator
                     if (sideEntry && returnTo == null && (Current.RecipeId == candidate.Version.RecipeId ||
                         _returns.Any(frame => frame.Version.RecipeId == candidate.Version.RecipeId)))
                     { Reject(candidate,"side-active","This side recipe is active or suspended. It cannot start recursively."); continue; }
-                    if (!sideEntry && !candidate.Anchors.Select(s=>Identify(()=>Identity(s))).Distinct().Skip(1).Any()) {Reject(candidate,"insufficient-anchors","Fewer than two independent recorded semantic anchors.");continue;}
+                    if (!sideEntry && !Identify(() => HasIndependentAnchors(candidate.Anchors))) {Reject(candidate,"insufficient-anchors","Fewer than two independent recorded semantic anchors.");continue;}
                     if(metrics!=null)metrics.Eligible++;
                     var matchedIdentities = new HashSet<string>(StringComparer.Ordinal); var rejected = false;
                     var revealRegions=new HashSet<string>(StringComparer.Ordinal);var deferredCount=0;
@@ -492,7 +544,7 @@ internal sealed class RecipeRecoveryCoordinator
                         if(uncovered>0) { Reject(candidate,"required-uncovered",$"{uncovered} unanswered required control group(s) are not covered by recorded actions.");incompleteRequiredPages++;continue; }
                     }
                     var prior = _journal.GetValueOrDefault(page.Token) ?? [];
-                    if (returnTo != null || sideEntry)
+                    if (prior.Count > 0 && (returnTo != null || sideEntry))
                     {
                         var parentKeys = recording.Steps.Select(Key).ToHashSet(StringComparer.Ordinal);
                         prior = prior.Where(p => parentKeys.Contains(p.Key)).ToList();
@@ -505,7 +557,9 @@ internal sealed class RecipeRecoveryCoordinator
                     {
                         var step = recording.Steps[entry];
                         if (!step.Enabled || step.Kind is "scroll" or "move" or "wait" or "navigate") continue;
-                        var previous = remainingPrior.FirstOrDefault(p => p.Key == Key(step));
+                        if (remainingPrior.Count == 0) break;
+                        var stepKey = Key(step);
+                        var previous = remainingPrior.FirstOrDefault(p => p.Key == stepKey);
                         if (previous == null) break;
                         var actual = await Read(step);
                         if (!actual.Unique || previous.Kind is "fill" or "type" or "select" && (previous.Value == null || actual.Value != previous.Value)
@@ -538,7 +592,9 @@ internal sealed class RecipeRecoveryCoordinator
                         if(!readyOption){Reject(candidate,"entry-nest-hidden","The first action has no ready nest option; hidden sections can only be deferred after a ready entry action.",entry+1);continue;}
                     }
                     if (!IsAnchor(next) || !nextIsAvailableNest && (!(await Read(next)).Enabled || next.NestId.Length > 0)) {Reject(candidate,"entry-unavailable","First unfinished action is unsupported, disabled on the page, or requires an unresolved nest choice.",entry+1);continue;}
-                    if (_visitedPageActions.Count != 0 && recording.Steps.Skip(entry).Take(candidate.End - entry).Any(s => _visitedPageActions.Contains((candidate.JournalIdentity,Key(s))))) {Reject(candidate,"would-repeat","Continuation would revisit an already performed page action.");continue;}
+                    if (_visitedPageActions.Count != 0 && recording.Steps.Skip(entry).Take(candidate.End - entry)
+                        .Any(s => s.Enabled && _visitedPageActions.Contains((candidate.JournalIdentity,Key(s)))))
+                    {Reject(candidate,"would-repeat","Continuation would revisit an already performed page action.");continue;}
                     // Resolve references without fetching API endpoints or executing data steps.
                     try
                     {
@@ -622,7 +678,7 @@ internal sealed class RecipeRecoveryCoordinator
                     draft.SideRecipe = Current.Recording.SideRecipe; draft.EntrySignature = Current.Recording.EntrySignature;
                     parent = new RecipeRunVersion { RecipeId = Current.RecipeId, RevisionId = Current.RevisionId, Name = Current.Name, Number = Current.Number, Latest = Current.Latest, Recording = draft };
                     foreach (var indexed in _pages.Values) indexed.RemoveAll(p => p.Version.RevisionId == parent.RevisionId);
-                    foreach (var key in _actionPages.Keys.Where(k => k.Revision == parent.RevisionId).ToArray()) _actionPages.Remove(key);
+                    _actionPages.Remove(parent.RevisionId);
                     IndexVersion(parent);
                 }
                 _returns.Push((parent, failedIndex, _stagedPage, _stagedDocument, _progress));

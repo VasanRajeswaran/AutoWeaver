@@ -13,7 +13,15 @@ internal static class PointerHitPoint
         for (let node=el;node;node=node.parentElement || node.getRootNode()?.host) if (node === e) return true;
         return false;
       };
-      const rects = [box, ...Array.from(e.getClientRects()).slice(0,160)];
+      // A hover can reflow text or shrink a button between the move and the press.
+      // Keep the original padding-relative point only if it still hits this target.
+      if (aim.length === 4) {
+        const x = box.left + bx + aim[2], y = box.top + by + aim[3];
+        if (x >= box.left && x < box.right && y >= box.top && y < box.bottom && hit(x,y))
+          return [x-box.left,y-box.top,aim[2],aim[3]];
+      }
+      const rects = Array.from(e.getClientRects()).slice(0,160);
+      if (rects.length <= 1) rects.unshift(box);
       for (const rect of rects) {
         const left=Math.max(1,rect.left), right=Math.min(innerWidth-1,rect.right);
         const top=Math.max(1,rect.top), bottom=Math.min(innerHeight-1,rect.bottom);

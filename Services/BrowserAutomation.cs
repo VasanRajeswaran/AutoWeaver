@@ -35,6 +35,21 @@ public sealed partial class BrowserAutomation : IDisposable
     /// <summary>For the host (address bar, AI Mode): a removal to run when this browser is released.</summary>
     internal void OnRelease(Action remove) => _browserSubscriptions.Add(remove);
 
+    private void ReleaseBrowserReferences()
+    {
+        _popupDownloadSink = null;
+        ClosePopups();
+        // A crashed WebView can lose its Core before the release callback.
+        // The observer still owns a response reader and event subscriptions.
+        foreach (var remove in _browserSubscriptions)
+            try { remove(); } catch (Exception) { /* the browser may already be closed */ }
+        _browserSubscriptions.Clear();
+        Observations.EndBrowserSession();
+        PrepareQuestionRecording();
+        _lastRecorded = null;
+        _lastRecordedUrl = "";
+    }
+
     /// <summary>The browser process (true) or the page's renderer (false) ended unexpectedly. Raised on the UI thread.</summary>
     public event Action<bool>? BrowserLost;
     /// <summary>The running browser's process has ended: it must be released before anything else uses it.</summary>
@@ -95,6 +110,7 @@ public sealed partial class BrowserAutomation : IDisposable
     {
         if (IsRecording || IsRunning) throw new InvalidOperationException("The browser is in use by a recording or a run.");
         var core = _browser.SafeCore();
+        ReleaseBrowserReferences();
         var exited = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         if (core != null)
         {
@@ -105,7 +121,6 @@ public sealed partial class BrowserAutomation : IDisposable
             core.SourceChanged -= OnSourceChanged;
             core.NewWindowRequested -= OnNewWindowRequested;
             core.ContextMenuRequested -= OnContextMenuRequested;
-            foreach (var remove in _browserSubscriptions) { try { remove(); } catch (Exception) { /* the browser is going away */ } }
             try
             {
                 var environment = core.Environment;
@@ -116,7 +131,6 @@ public sealed partial class BrowserAutomation : IDisposable
             catch (Exception) { exited.TrySetResult(); }
         }
         else exited.TrySetResult();
-        _browserSubscriptions.Clear();
         disposeControl();
         _browser = null!; _cursor = null!; _bootstrapId = "";
         PageIsAppBlank = true;
@@ -518,6 +532,20 @@ public sealed partial class BrowserAutomation : IDisposable
             await InstallBootstrapAsync();
             await _browser.LiveCore().GuardedScriptAsync("window.__autoweaver?.setInspecting(false); window.__autoweaver?.setRecording(true);");
             if (!IsInserting && includeStartingPage) Record(new WorkflowStep { Kind = "navigate", Label = "Open starting page", Url = CurrentUrl, DelayMs = 0, TimeoutMs = 30000 });
+            // WebView2 may accept input before a newly created renderer can hit-test it.
+            // Listen during this wait. Never send a test click or replay a press.
+            var ready = Stopwatch.StartNew();
+            while (IsRecording && !_disposed)
+            {
+                if (await _browser.LiveCore().GuardedScriptAsync("window.__autoweaver?.state().recordingFrameReady === true") == "true") break;
+                if (ready.ElapsedMilliseconds >= 1000)
+                {
+                    Log?.Invoke("Recording is active. Wait for the page to become visible before interacting.");
+                    return;
+                }
+                await Task.Delay(16);
+            }
+            if (!IsRecording || _disposed) return;
             Log?.Invoke("Recording clicks, typed values, scrolling, navigation and pointer paths.");
         }
         catch { IsRecording = false; throw; }
@@ -657,8 +685,6 @@ public sealed partial class BrowserAutomation : IDisposable
         if (IsRunning || IsRecording) throw new InvalidOperationException("Finish the current recording or replay first.");
         Recipes.RecipeRunPreparation.Prepare(workflow, options);
         ValidateInteractiveCapabilities(workflow);
-        _replayWorkflow = workflow;
-        _naturalScrolling = workflow.NaturalScrolling;
         var steps = workflow.Steps.Where(s => s.Enabled).ToArray();
         if (steps.Length == 0) throw new InvalidOperationException("Add or record some steps first.");
         if (options.RepeatCount is < 1 or > 100) throw new InvalidOperationException("Repeat count must be between 1 and 100.");
@@ -670,35 +696,37 @@ public sealed partial class BrowserAutomation : IDisposable
                 throw new InvalidOperationException("Step timing must be non-negative and no longer than one hour; timeout must be at least 100 ms.");
             if (step.IsApiValue && !step.SupportsApiValue) throw new InvalidOperationException("API values are supported only for text, keyboard, selection and text-check steps.");
         }
-        _options = options;
-        // This run's own sensitive values (sensitive inputs, runtime variables) are masked wherever observations show them.
-        foreach (var secret in options.Variables.Values.Concat(steps.Where(s => s.Sensitive).Select(s => s.Value))) Observations.AddSecret(secret);
-        PrepareStudioLogic(workflow);
-        _apiRuntimeValues.Clear(); _lastRecordedSideVersion = null;
         using var runCancellation = CancellationTokenSource.CreateLinkedTokenSource(token);
-        _runCancellation = runCancellation;
         var ct = runCancellation.Token;
-        _unexpectedDialog = null;
-        Ledger.Clear();
-        // The live execution queue: every next step comes from the live list by its ID (LiveRunQueue.cs).
-        var queue = _liveRun = new LiveRunQueue(workflow, _completedIterationSteps);
-        LastRunQueue = queue;
-        IsRunning = true;
-        IsPaused = false;
-        RunStateChanged?.Invoke(true);
         var emergencyStop = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromMilliseconds(40) };
-                // With the real mouse, F8 and Ctrl work anywhere (the run owns the screen). With browser input the
-        // user may be working in other apps, so the keys only count while AutoWeaver is the active window.
-        var ownerWindow = _cursor.Handle;
-        bool HotkeysActive() => RealMouseOnly || WindowsCursor.IsForegroundWindow(ownerWindow);
-        emergencyStop.Tick += (_, _) => { if (HotkeysActive() && WindowsCursor.EmergencyStopPressed) runCancellation.Cancel(); };
-        // 0.20.6: Ctrl (play / pause) and Alt (record a step here) are no longer watched here. Before, this timer paused
-        // on every Ctrl key-down (Ctrl+C, Ctrl+click included), never resumed, and bypassed the Pause button's path. The
-        // Studio's ExecutionController owns both keys (MainWindow.ExecutionControl.cs) with the same HotkeysActive rule.
-        emergencyStop.Start();
-        foreach (var step in workflow.Steps) step.Status = "";
         try
         {
+            _replayWorkflow = workflow;
+            _naturalScrolling = workflow.NaturalScrolling;
+            _options = options;
+            // This run's own sensitive values (sensitive inputs, runtime variables) are masked wherever observations show them.
+            foreach (var secret in options.Variables.Values.Concat(steps.Where(s => s.Sensitive).Select(s => s.Value))) Observations.AddRunSecret(secret);
+            PrepareStudioLogic(workflow);
+            _apiRuntimeValues.Clear(); _lastRecordedSideVersion = null;
+            _runCancellation = runCancellation;
+            _unexpectedDialog = null;
+            Ledger.Clear();
+            // The live execution queue: every next step comes from the live list by its ID (LiveRunQueue.cs).
+            var queue = _liveRun = new LiveRunQueue(workflow, _completedIterationSteps);
+            LastRunQueue = queue;
+            IsRunning = true;
+            IsPaused = false;
+            RunStateChanged?.Invoke(true);
+            // With the real mouse, F8 and Ctrl work anywhere (the run owns the screen). With browser input the
+            // user may be working in other apps, so the keys only count while AutoWeaver is the active window.
+            var ownerWindow = _cursor.Handle;
+            bool HotkeysActive() => RealMouseOnly || WindowsCursor.IsForegroundWindow(ownerWindow);
+            emergencyStop.Tick += (_, _) => { if (HotkeysActive() && WindowsCursor.EmergencyStopPressed) runCancellation.Cancel(); };
+            // 0.20.6: Ctrl (play / pause) and Alt (record a step here) are no longer watched here. Before, this timer paused
+            // on every Ctrl key-down (Ctrl+C, Ctrl+click included), never resumed, and bypassed the Pause button's path. The
+            // Studio's ExecutionController owns both keys (MainWindow.ExecutionControl.cs) with the same HotkeysActive rule.
+            emergencyStop.Start();
+            foreach (var step in workflow.Steps) step.Status = "";
             await _browser.LiveCore().GuardedScriptAsync("window.__autoweaver?.setInspecting(false); window.__autoweaver?.setRecording(false);");
             if (RealMouseOnly)
             {
@@ -914,7 +942,7 @@ public sealed partial class BrowserAutomation : IDisposable
                                     if (TestIsolation.Active && RecipeBoundaryForTests != null) await RecipeBoundaryForTests();
                                 reportingRecipe = continuation.Version;
                                 queue.ContinueRecipe(continuation, recipes.CurrentPlan);
-                                foreach (var field in workflow.Steps.Where(s => s.Sensitive)) Observations.AddSecret(field.Value);
+                                foreach (var field in workflow.Steps.Where(s => s.Sensitive)) Observations.AddRunSecret(field.Value);
                                 if (_executor == null) PrepareStudioLogic(workflow);
                                 RecipeChanged?.Invoke(workflow, continuation.Version);
                                 NoteLiveEditsApplied(workflow);
@@ -1026,20 +1054,29 @@ public sealed partial class BrowserAutomation : IDisposable
         finally
         {
             emergencyStop.Stop();
-            EndRepair();
+            try { EndRepair(); } catch (Exception ex) { Debug.WriteLine(ex.GetType().Name); }
             try { if (IsRecording) await StopRecordingAsync(); }
             catch (Exception) { /* Closing/cancelled browser must still release replay state. */ }
             finally { IsRecording = false; IsInserting = false; PauseRequested = false; InsertionBefore = null; _insertionWorkflow = null; }
+            // Finish asynchronous teardown while this run still owns the engine.
+            // A state callback can synchronously start another run.
+            try { await _browser.LiveCore().GuardedScriptAsync("window.__autoweaver?.hidePointer();"); } catch (Exception) { /* Browser may be closing. */ }
+            var finishedExecutor = _executor;
+            var notify = IsRunning;
             IsRunning = false;
+            _liveRun?.EndExecution();
+            _recordSkipped = null;
+            _planAtPause = null; _groupsAtPause = null; _runningAtPause = null;
+            _deletionHooked = null; _syncedStructure = null;
             _liveRun = null; _activeRecipeCoordinator = null;
-            if (_executor?.ConditionSummary() is { Count: > 0 } conditionSummary) foreach (var line in conditionSummary) Log?.Invoke(line);
+            _replayWorkflow = null; _lastRecordedSideVersion = null;
+            _iterationNestChoices = new();
             _vars = null; _executor = null;
-            RunStateChanged?.Invoke(false);
             _preparingIteration = false;
             IsPaused = false;
             _runCancellation = null;
-            PauseChanged?.Invoke(false);
-            try { await _browser.LiveCore().GuardedScriptAsync("window.__autoweaver?.hidePointer();"); } catch (Exception) { /* Browser may be closing. */ }
+            _reportLog = null;
+            _trackedApiComments.Clear();
             // Runtime secrets are owned by the caller and are never copied into saved workflow steps.
             _options = new ReplayOptions();
             _apiRuntimeValues.Clear();
@@ -1047,6 +1084,13 @@ public sealed partial class BrowserAutomation : IDisposable
             _stepInputValue = null;
             _lastApiFetch = _repairApiValue = null;
             _followingCheckpoint = _checkpointAnchor = null;
+            if (notify)
+            {
+                try { RunStateChanged?.Invoke(false); }
+                finally { if (!IsRunning) PauseChanged?.Invoke(false); }
+            }
+            if (finishedExecutor?.ConditionSummary() is { Count: > 0 } conditionSummary)
+                foreach (var line in conditionSummary) Log?.Invoke(line);
         }
     }
 
@@ -2238,6 +2282,10 @@ public sealed partial class BrowserAutomation : IDisposable
     /// <summary>Network &amp; Console Intelligence for the hidden download windows (disposed with them).</summary>
     private readonly List<Services.Observation.WebView2Observer> _popupObservers = new();
     private int _popupsObserved;
+    private int _popupsOpening;
+    internal Func<Task>? PopupCreatedForChecks;
+    internal bool DownloadArmedForChecks => _popupDownloadSink != null;
+    internal int DownloadPopupCount => _popupControllers.Count + _popupObservers.Count + _popupsOpening;
 
     /// <summary>
     /// Set for scheduled (unattended) Studio runs: a website popup then fails the step with a clear reason instead of
@@ -2258,27 +2306,44 @@ public sealed partial class BrowserAutomation : IDisposable
     private async void OnNewWindowRequested(object? sender, CoreWebView2NewWindowRequestedEventArgs args)
     {
         if (FollowAiPopup(args)) return;   // AI Mode / Agent mode acting: followed in this tab (BrowserAutomation.AiMode.cs)
-        if (_popupDownloadSink is { } sink && IsRunning && _popupControllers.Count < 3)
+        if (_popupDownloadSink is { } sink && IsRunning && _popupControllers.Count + _popupsOpening < 3)
         {
             // A download that opens a new window: the window is created hidden, in the same browser session and network
             // route (the run's gateway), its download is saved like any other, and it is closed afterwards.
             using var deferral = args.GetDeferral();
+            CoreWebView2Controller? controller = null;
+            Observation.WebView2Observer? observer = null;
+            bool StillArmed() => !_disposed && IsRunning && ReferenceEquals(_popupDownloadSink, sink)
+                && _runCancellation is { IsCancellationRequested: false };
+            _popupsOpening++;
             try
             {
-                var handle = new System.Windows.Interop.WindowInteropHelper(System.Windows.Window.GetWindow(_browser)).Handle;
-                var controller = await _browser.LiveCore().Environment.CreateCoreWebView2ControllerAsync(handle);
-                controller.IsVisible = false;
-                controller.CoreWebView2.DownloadStarting += (_, e) => sink(e);
-                controller.CoreWebView2.NewWindowRequested += (_, nested) => nested.Handled = true;   // no further windows
-                _popupControllers.Add(controller);
-                // Its requests (the download's above all) are observed like the main page's, linked to the step.
-                try { _popupObservers.Add(await Services.Observation.WebView2Observer.AttachPopupAsync(controller.CoreWebView2, Observations, "download-popup-" + (++_popupsObserved))); }
-                catch (Exception ex) { Log?.Invoke("The download window's network activity is not observed: " + ex.Message); }
-                args.NewWindow = controller.CoreWebView2;
                 args.Handled = true;
+                var handle = new System.Windows.Interop.WindowInteropHelper(System.Windows.Window.GetWindow(_browser)).Handle;
+                controller = await _browser.LiveCore().Environment.CreateCoreWebView2ControllerAsync(handle);
+                controller.IsVisible = false;
+                if (TestIsolation.Active && PopupCreatedForChecks is { } hook) await hook();
+                if (!StillArmed()) return;
+                controller.CoreWebView2.DownloadStarting += (_, e) => { if (StillArmed()) sink(e); else e.Cancel = true; };
+                controller.CoreWebView2.NewWindowRequested += (_, nested) => nested.Handled = true;   // no further windows
+                // Its requests (the download's above all) are observed like the main page's, linked to the step.
+                try { observer = await Observation.WebView2Observer.AttachPopupAsync(controller.CoreWebView2, Observations, "download-popup-" + (++_popupsObserved)); }
+                catch (Exception ex) { Log?.Invoke("The download window's network activity is not observed: " + ex.Message); }
+                if (!StillArmed()) return;
+                args.NewWindow = controller.CoreWebView2;
+                _popupControllers.Add(controller);
+                if (observer != null) _popupObservers.Add(observer);
+                controller = null;
+                observer = null;
                 Log?.Invoke("The download opened a new window; it is kept hidden and closed after the download.");
             }
-            catch (Exception ex) { args.Handled = true; Log?.Invoke("The download's new window could not be opened: " + ex.Message); }
+            catch (Exception ex) { if (StillArmed()) Log?.Invoke("The download's new window could not be opened: " + ex.Message); }
+            finally
+            {
+                _popupsOpening--;
+                if (observer != null) await observer.DisposeAsync();
+                try { controller?.Close(); } catch (Exception) { /* browser already closed */ }
+            }
             return;
         }
         args.Handled = true;
@@ -2353,6 +2418,7 @@ public sealed partial class BrowserAutomation : IDisposable
         if (_disposed) return;
         _disposed = true;
         Stop();
+        ReleaseBrowserReferences();
         Vpn.Dispose(); Proxy.Dispose(); DisposeAiRelay();
         if (_browser.SafeCore() != null)
         {

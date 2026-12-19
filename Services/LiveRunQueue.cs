@@ -141,6 +141,20 @@ public sealed class LiveRunQueue
 
     private Action<WorkflowStep>? _afterLateFlowStep;
 
+    // The editor keeps the execution history after replay. Its flow and
+    // callbacks still reference the run's options, reports and recipe catalog.
+    internal void EndExecution()
+    {
+        lock (_gate)
+        {
+            Flow = null;
+            _afterLateFlowStep = null;
+            DeletionDue = null;
+            _running = null;
+            _lastDone = null;
+        }
+    }
+
     /// <summary>
     /// The first condition or called group was added while the run was paused (0.20.4). Before, it took effect only from
     /// the next repetition. Now the flow is made at once, positioned after this repetition's progress: the completed
